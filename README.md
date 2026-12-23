@@ -428,7 +428,7 @@ volumes:
   - /mnt/user/appdata/brainless-dash/certs:/data/certs
 ```
 
-The credentials file must be inside the mounted directory (or mounted separately). On first start certbot obtains the certificate and uvicorn starts with HTTPS. The certificate renews automatically every 7 days (certbot only renews if expiry is within 30 days) with a brief container restart — typically under 10 seconds every 60–90 days.
+The credentials file must be inside the mounted directory (or mounted separately). On first start certbot obtains the certificate and uvicorn starts with HTTPS. The app checks for renewal shortly after startup, then daily. Certbot only renews when the certificate is close to expiry. The app then restarts itself inside the container to load the new certificate, so no container restart policy is needed.
 
 ---
 

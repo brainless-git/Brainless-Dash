@@ -3,10 +3,10 @@ import json
 import logging
 import os
 import re
-import signal
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -26,6 +26,9 @@ log = logging.getLogger(__name__)
 _ACME_DOMAIN         = os.environ.get("ACME_DOMAIN",         "")
 _ACME_CHALLENGE_PORT = os.environ.get("ACME_CHALLENGE_PORT", "8180")
 _ACME_CERTDIR        = "/data/certs"
+_ACME_FIRST_CHECK    = 60       # seconds after startup
+_ACME_CHECK_INTERVAL = 86400    # daily
+_ACME_RENEW_TIMEOUT  = 300      # allows for DNS propagation
 
 
 def _check_service_url(name, url):
@@ -1149,32 +1152,47 @@ _pollers["minecraft"] = settings.Poller("minecraft", _mc_poll, _mc_reset, _MC_PO
 
 # ── ACME auto-renewal ──────────────────────────────────────────────────────────
 
+def _acme_restart():
+    """Replace this process with a fresh copy so uvicorn loads the new certificate.
+
+    Exiting would rely on a container restart policy, which Unraid does not set by default.
+    """
+    os.execv(sys.executable, sys.orig_argv)
+
+
+def _acme_renew():
+    """Run certbot once. Returns True if a new certificate was issued."""
+    cert_path = Path(_ACME_CERTDIR) / "live" / _ACME_DOMAIN / "fullchain.pem"
+    before = cert_path.stat().st_mtime if cert_path.exists() else 0
+    result = subprocess.run(
+        [
+            "certbot", "renew",
+            "--config-dir", _ACME_CERTDIR,
+            "--work-dir",   "/tmp/certbot/work",
+            "--logs-dir",   "/tmp/certbot/logs",
+            "--non-interactive", "--quiet",
+            # Without a terminal, certbot sleeps for up to 8 minutes first, which outlasts the timeout.
+            "--no-random-sleep-on-renew",
+        ],
+        capture_output=True, text=True, timeout=_ACME_RENEW_TIMEOUT,
+    )
+    if result.returncode != 0:
+        log.warning("certbot renew failed: %s", result.stderr.strip())
+        return False
+    return cert_path.exists() and cert_path.stat().st_mtime > before
+
+
 def _acme_renewal_worker():
-    """Check weekly; renew cert if needed; restart process so uvicorn loads new cert."""
-    cert_path = f"{_ACME_CERTDIR}/live/{_ACME_DOMAIN}/fullchain.pem"
+    """Check shortly after startup, then daily. Certbot only renews when expiry is near."""
+    time.sleep(_ACME_FIRST_CHECK)
     while True:
-        time.sleep(86400 * 7)  # check every 7 days
         try:
-            mtime_before = Path(cert_path).stat().st_mtime if Path(cert_path).exists() else 0
-            result = subprocess.run(
-                [
-                    "certbot", "renew",
-                    "--config-dir", _ACME_CERTDIR,
-                    "--work-dir",   "/tmp/certbot/work",
-                    "--logs-dir",   "/tmp/certbot/logs",
-                    "--non-interactive", "--quiet",
-                ],
-                capture_output=True, text=True, timeout=120,
-            )
-            if result.returncode != 0:
-                log.warning("certbot renew failed: %s", result.stderr.strip())
-                continue
-            mtime_after = Path(cert_path).stat().st_mtime if Path(cert_path).exists() else 0
-            if mtime_after > mtime_before:
-                log.info("Certificate renewed — restarting to apply new cert")
-                os.kill(os.getpid(), signal.SIGTERM)
+            if _acme_renew():
+                log.warning("Certificate renewed, restarting to load it")
+                _acme_restart()
         except Exception as exc:
             log.warning("ACME renewal error: %s", exc)
+        time.sleep(_ACME_CHECK_INTERVAL)
 
 
 if _ACME_DOMAIN:

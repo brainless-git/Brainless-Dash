@@ -25,7 +25,7 @@
 #   ACME_CHALLENGE_PORT   default 8180
 #
 # Certs are stored under /data/certs (mount a persistent volume there).
-# The app renews automatically every 7 days via a background thread.
+# The app checks for renewal shortly after startup, then daily, via a background thread.
 
 set -e
 
@@ -92,6 +92,8 @@ if [ -n "$ACME_DOMAIN" ] && [ -n "$ACME_EMAIL" ]; then
         chown -R monitor:monitor "$CERTDIR"
         # Lock down the real key file (chmod follows symlinks, so this hits archive/).
         chmod 640 "$LIVE/privkey.pem"
+        # Renewals run as monitor, so certbot must be able to write its logs and locks.
+        chown -R monitor:monitor /tmp/certbot
         export HTTPS_CERT="$LIVE/fullchain.pem"
         export HTTPS_KEY="$LIVE/privkey.pem"
     else

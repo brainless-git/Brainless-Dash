@@ -31,10 +31,12 @@ set -e
 
 CERTDIR=/data/certs
 HISTDIR=/data/history
+CONFDIR=/data/config   # saved settings, includes API keys
 
 # Ensure persistent storage directories exist and are writable by monitor.
-mkdir -p "$CERTDIR" "$HISTDIR"
-chown monitor:monitor "$CERTDIR" "$HISTDIR"
+mkdir -p "$CERTDIR" "$HISTDIR" "$CONFDIR"
+chown monitor:monitor "$CERTDIR" "$HISTDIR" "$CONFDIR"
+chmod 700 "$CONFDIR"
 
 if [ -n "$ACME_DOMAIN" ] && [ -n "$ACME_EMAIL" ]; then
     LIVE="$CERTDIR/live/$ACME_DOMAIN"

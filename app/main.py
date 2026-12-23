@@ -1,19 +1,15 @@
 """FastAPI application serving Unraid monitoring dashboard."""
-import os
 from pathlib import Path
 
 from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import cabinet, spotify, stats, unifi
+from . import cabinet, settings, spotify, stats, unifi
 
 app = FastAPI(title="Brainless-Dash", version="1.0.0")
 
 STATIC_DIR = Path(__file__).parent / "static"
-
-# Frontend refresh interval (ms) configurable via env var
-REFRESH_MS = int(os.environ.get("REFRESH_MS", "2000"))
 
 
 def _base_url(request: Request) -> str:
@@ -26,7 +22,29 @@ def _base_url(request: Request) -> str:
 @app.get("/api/config")
 def client_config():
     """Configuration consumed by the frontend at startup."""
-    return {"refresh_ms": REFRESH_MS}
+    return {"refresh_ms": max(500, settings.get_int("REFRESH_MS"))}
+
+
+def _settings_payload():
+    return settings.describe(stats.module_status)
+
+
+@app.get("/api/settings")
+def read_settings():
+    return _settings_payload()
+
+
+@app.post("/api/settings/{module}")
+def write_settings(module: str, request: Request, payload: dict = Body(default={})):
+    # Browsers cannot send JSON across sites without a CORS preflight, which this
+    # app never grants. Insisting on it stops other websites changing settings.
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        return JSONResponse({"error": "Send JSON."}, status_code=415)
+    try:
+        settings.update(module, payload)
+    except settings.SettingsError as exc:
+        return JSONResponse({"error": str(exc), "field": exc.field}, status_code=400)
+    return _settings_payload()
 
 
 @app.get("/api/health")
@@ -210,11 +228,15 @@ def minecraft_history():
 
 @app.get("/api/weather")
 def weather_stats(lat: float, lon: float):
+    if not settings.enabled("weather"):
+        return JSONResponse({"error": "weather is switched off"}, status_code=404)
     return stats.get_weather(lat, lon)
 
 
 @app.get("/api/weather/detail")
 def weather_detail_stats(lat: float, lon: float):
+    if not settings.enabled("weather"):
+        return JSONResponse({"error": "weather is switched off"}, status_code=404)
     return stats.get_weather_detail(lat, lon)
 
 

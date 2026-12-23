@@ -1,4 +1,4 @@
-/* Unraid Monitor frontend */
+/* Brainless-Dash frontend */
 (() => {
   let REFRESH_MS = 2000;
 
@@ -11,7 +11,7 @@
   }
 
   function fmtBytes(n) {
-    if (n === null || n === undefined || isNaN(n)) return '—';
+    if (n === null || n === undefined || isNaN(n)) return '--';
     const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
     let i = 0, v = Number(n);
     while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
@@ -45,75 +45,308 @@
     return t >= 80 ? 'crit' : t >= 65 ? 'warn' : '';
   }
 
-  // ── Temperature graph ────────────────────────────────────────────────────────
+  // ── DOM helpers ──────────────────────────────────────────────────────────────
 
-  const TEMP_COLORS = ['#e22828', '#4caf50', '#2196f3', '#ff9800', '#9c27b0', '#00bcd4', '#ff5722'];
-  const TEMP_HISTORY_MAX = 60;
-  const tempHistory = []; // array of {label: temp} maps
-
-  function pushTempHistory(sensors) {
-    const frame = {};
-    sensors.forEach(s => { frame[s.label] = s.current; });
-    tempHistory.push(frame);
-    if (tempHistory.length > TEMP_HISTORY_MAX) tempHistory.shift();
+  // Only touch the DOM when the markup changed. Keeps animations, focus and
+  // hover state alive between polls. Returns true when the content was rebuilt.
+  function setHTML(el, html) {
+    if (!el || el._html === html) return false;
+    const active = document.activeElement;
+    const focusId = active && active.id && el.contains(active) ? active.id : null;
+    el.innerHTML = html;
+    el._html = html;
+    if (focusId && $(focusId)) $(focusId).focus({ preventScroll: true });
+    return true;
   }
 
-  function drawTempGraph(canvas, sensors) {
-    if (!canvas || !canvas.getContext || sensors.length === 0 || tempHistory.length < 2) return;
+  function cssVar(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  }
 
+  const _svg = (body, cls) => '<svg class="' + (cls || 'ico') + '" viewBox="0 0 24 24" aria-hidden="true">' + body + '</svg>';
+  const ICONS = {
+    all:       '<rect x="3" y="3" width="8" height="11" rx="2"/><rect x="13" y="3" width="8" height="6" rx="2"/><rect x="3" y="16" width="8" height="5" rx="2"/><rect x="13" y="11" width="8" height="10" rx="2"/>',
+    server:    '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6"/>',
+    downloads: '<path d="M12 3v12M7 10.5l5 5 5-5M4 20h16"/>',
+    media:     '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9l5 3-5 3z"/>',
+    home:      '<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>',
+    fan:       '<path d="M12 12c-1-4 0-8 3-8s4 4-3 8zM12 12c4-1 8 0 8 3s-4 4-8-3zM12 12c1 4 0 8-3 8s-4-4 3-8zM12 12c-4 1-8 0-8-3s4-4 8 3z"/>',
+    wifi:      '<path d="M3 9.500a13 13 0 0 1 18 0M6.500 13.500a8 8 0 0 1 11 0M12 18h.01"/>',
+    wired:     '<rect x="4" y="4" width="16" height="12" rx="2"/><path d="M8 16v4M12 16v4M16 16v4"/>',
+    phone:     '<rect x="7" y="2.500" width="10" height="19" rx="2.500"/><path d="M11 18.500h2"/>',
+    computer:  '<rect x="4" y="5" width="16" height="10" rx="1.500"/><path d="M2 19h20"/>',
+    speaker:   '<rect x="6" y="2.500" width="12" height="19" rx="2.500"/><circle cx="12" cy="14.500" r="3.200"/><path d="M12 7h.01"/>',
+    tv:        '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/>',
+    car:       '<path d="M4 16v-3l2-6h12l2 6v3zM4 16v3M20 16v3M7.500 13h.01M16.500 13h.01"/>',
+    game:      '<rect x="2.500" y="7" width="19" height="11" rx="5"/><path d="M8 10.500v4M6 12.500h4M16 12.500h.01"/>',
+    music:     '<path d="M9 18V5l10-2v13"/><circle cx="6.500" cy="18" r="2.500"/><circle cx="16.500" cy="16" r="2.500"/>',
+    gear:      '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/>',
+    chevron:   '<path d="M6 9l6 6 6-6"/>',
+    alert:     '<path d="M12 8v5M12 16.500h.01"/><circle cx="12" cy="12" r="9"/>',
+    check:     '<path d="M5 12.500l4.500 4.500L19 7.500"/>',
+    lock:      '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    unlock:    '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.500-2"/>',
+    grip:      '<path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"/>',
+  };
+  const icon = (name, cls) => _svg(ICONS[name] || '', cls);
+
+  // ── Live history (kept in the browser, one frame per poll) ───────────────────
+
+  const LIVE_MAX = 60;
+  const tempHistory = []; // [epoch, {label: temp}]
+  const netHistory  = []; // [epoch, recv, sent]
+  const cpuHistory  = []; // [epoch, percent]
+
+  function pushFrame(list, frame) {
+    list.push(frame);
+    if (list.length > LIVE_MAX) list.shift();
+  }
+  const nowSecs = () => Date.now() / 1000;
+  const pushTempHistory = (sensors) => {
+    const temps = {};
+    sensors.forEach(s => { temps[s.label] = s.current; });
+    pushFrame(tempHistory, [nowSecs(), temps]);
+  };
+  const pushNetHistory = (n) => pushFrame(netHistory, [nowSecs(), n.rate_recv_bps, n.rate_sent_bps]);
+
+  // Server-side history is sampled once a minute, so refetching it on every
+  // poll is wasted work. Returns the cached copy and calls onFresh on update.
+  const _histCache = {};
+  const HIST_TTL_MS = 60000;
+  function getHistory(url, onFresh) {
+    const c = _histCache[url] || (_histCache[url] = { at: 0, data: null });
+    if (Date.now() - c.at > HIST_TTL_MS) {
+      c.at = Date.now();
+      fetch(url, { cache: 'no-store' })
+        .then(r => r.ok ? r.json() : null)
+        .then(data => { if (data) { c.data = data; onFresh(); } })
+        .catch(() => {});
+    }
+    return c.data;
+  }
+
+  // ── Charts ───────────────────────────────────────────────────────────────────
+
+  // Fixed order, validated for colour-blind separation on the card surface.
+  const SERIES_VARS = ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8'];
+  const _charts = new Map(); // canvas id -> spec
+  let _chartHover = null;    // {id, x} with x from 0 to 1
+
+  // Size the backing store to the device pixel ratio so lines stay sharp.
+  function prepCanvas(canvas) {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return null;
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
     const ctx = canvas.getContext('2d');
-    const w = canvas.width;
-    const h = canvas.height;
-    if (!w || !h) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    return { ctx, w, h };
+  }
 
-    // Y range across all history
-    let minT = Infinity, maxT = -Infinity;
-    tempHistory.forEach(f => Object.values(f).forEach(t => {
-      if (t < minT) minT = t;
-      if (t > maxT) maxT = t;
-    }));
-    minT = Math.max(0, minT - 5);
-    maxT = maxT + 5;
-    const range = maxT - minT || 1;
+  function fmtClock(epoch, span) {
+    const d = new Date(epoch * 1000);
+    if (span > 86400 * 1.5) return d.toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' });
+    return d.toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit', second: span < 600 ? '2-digit' : undefined });
+  }
 
-    const offset = TEMP_HISTORY_MAX - tempHistory.length;
-    const toX = (fi) => ((offset + fi) / (TEMP_HISTORY_MAX - 1)) * w;
-    const toY = (t)  => h - 2 - ((t - minT) / range) * (h - 10);
+  function niceStep(range, ticks) {
+    const raw = range / ticks || 1;
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const n = raw / mag;
+    return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * mag;
+  }
 
-    // Grid lines
-    const step = range > 40 ? 20 : range > 20 ? 10 : 5;
-    const firstGrid = Math.ceil(minT / step) * step;
-    ctx.strokeStyle = '#2e2e2e';
-    ctx.lineWidth = 1;
-    ctx.fillStyle = '#555';
-    ctx.font = '9px monospace';
+  // Trace points as a path, breaking nothing: nulls are filtered beforehand.
+  function tracePath(ctx, pts, toX, toY) {
+    ctx.beginPath();
+    pts.forEach((p, i) => { if (i) ctx.lineTo(toX(p[0]), toY(p[1])); else ctx.moveTo(toX(p[0]), toY(p[1])); });
+  }
+
+  // spec: { series: [{ label, color, points: [[epoch, value]] }], fmt, zero, max, area }
+  function drawChart(id) {
+    const canvas = $(id), spec = _charts.get(id);
+    if (!canvas || !spec) return;
+    const series = spec.series
+      .map(s => ({ ...s, points: s.points.filter(p => p[1] !== null && p[1] !== undefined) }))
+      .filter(s => s.points.length > 1);
+    const c = prepCanvas(canvas);
+    if (!c || !series.length) return;
+    const { ctx, w, h } = c;
+
+    const all = series.flatMap(s => s.points);
+    let lo = Infinity, hi = -Infinity, t0 = Infinity, t1 = -Infinity;
+    all.forEach(([t, v]) => { lo = Math.min(lo, v); hi = Math.max(hi, v); t0 = Math.min(t0, t); t1 = Math.max(t1, t); });
+    const pad = (hi - lo) * 0.12 || 1;
+    lo = spec.zero ? 0 : Math.max(0, lo - pad);
+    hi = Math.max(hi + pad, spec.max || 0);
+    // Byte scales read better on powers of 1024.
+    const unit = spec.bytes ? Math.pow(1024, Math.max(0, Math.floor(Math.log(hi || 1) / Math.log(1024)))) : 1;
+    let step = niceStep((hi - lo) / unit, 3) * unit;
+    if (spec.whole) step = Math.max(1, step);
+
+    const font = '500 12px ' + cssVar('--font');
+    ctx.font = font;
+    const ticks = [];
+    for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) ticks.push(v);
+    const left = Math.ceil(Math.max(...ticks.map(v => ctx.measureText(spec.fmt(v)).width))) + 10;
+    const top = 8, bottom = h - 24, right = w - 6;
+    const toX = t => left + ((t - t0) / (t1 - t0 || 1)) * (right - left);
+    const toY = v => bottom - ((v - lo) / (hi - lo || 1)) * (bottom - top);
+
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'right';
+    ticks.forEach(v => {
+      const y = Math.round(toY(v)) + 0.5;
+      ctx.strokeStyle = cssVar('--grid');
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(right, y); ctx.stroke();
+      ctx.fillStyle = cssVar('--ink-3');
+      ctx.fillText(spec.fmt(v), left - 8, y);
+    });
+    ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'left';
-    for (let t = firstGrid; t <= maxT; t += step) {
-      const y = Math.round(toY(t)) + 0.5;
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-      ctx.fillText(t + '°', 3, y - 2);
+    ctx.fillText(fmtClock(t0, t1 - t0), left, h - 5);
+    ctx.textAlign = 'right';
+    ctx.fillText('now', right, h - 5);
+
+    series.forEach(s => {
+      const colour = cssVar(s.color);
+      if (series.length === 1) {
+        tracePath(ctx, s.points, toX, toY);
+        ctx.lineTo(toX(s.points[s.points.length - 1][0]), bottom);
+        ctx.lineTo(toX(s.points[0][0]), bottom);
+        ctx.closePath();
+        ctx.globalAlpha = 0.18;
+        ctx.fillStyle = colour;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      tracePath(ctx, s.points, toX, toY);
+      ctx.strokeStyle = colour;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    });
+
+    if (_chartHover && _chartHover.id === id) {
+      const t = t0 + Math.max(0, Math.min(1, (_chartHover.x * w - left) / (right - left))) * (t1 - t0);
+      const near = series.map(s => ({ s, p: s.points.reduce((a, b) => Math.abs(b[0] - t) < Math.abs(a[0] - t) ? b : a) }));
+      const x = toX(near[0].p[0]);
+      ctx.strokeStyle = cssVar('--ink-3');
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom); ctx.stroke();
+      near.forEach(({ s, p }) => {
+        ctx.beginPath(); ctx.arc(toX(p[0]), toY(p[1]), 4.5, 0, 7);
+        ctx.fillStyle = cssVar(s.color); ctx.fill();
+        ctx.strokeStyle = cssVar('--tile'); ctx.lineWidth = 2; ctx.stroke();
+      });
+      const rows = near.map(({ s, p }) => [(series.length > 1 ? s.label + '  ' : '') + spec.fmt(p[1]), s.color]);
+      const head = fmtClock(near[0].p[0], Math.min(t1 - t0, 86400)) +
+        (t1 - t0 > 86400 * 1.5 ? ', ' + fmtClock(near[0].p[0], t1 - t0) : '');
+      const bw = Math.max(ctx.measureText(head).width, ...rows.map(r => ctx.measureText(r[0]).width + 14)) + 20;
+      const bh = 26 + rows.length * 17;
+      const bx = x + bw + 12 > w ? Math.max(0, x - bw - 12) : x + 12;
+      ctx.fillStyle = cssVar('--tile-2');
+      ctx.beginPath(); ctx.roundRect(bx, top, bw, bh, 8); ctx.fill();
+      ctx.textAlign = 'left';
+      ctx.fillStyle = cssVar('--ink-2');
+      ctx.fillText(head, bx + 10, top + 17);
+      rows.forEach(([text, colour], i) => {
+        const y = top + 34 + i * 17;
+        ctx.fillStyle = cssVar(colour);
+        ctx.fillRect(bx + 10, y - 8, 8, 8);
+        ctx.fillStyle = cssVar('--ink');
+        ctx.fillText(text, bx + 24, y);
+      });
     }
 
-    // One line per sensor
-    ctx.lineWidth = 1.5;
-    ctx.lineJoin = 'round';
-    sensors.forEach((sensor, si) => {
-      ctx.strokeStyle = TEMP_COLORS[si % TEMP_COLORS.length];
+    canvas.setAttribute('role', 'img');
+    canvas.setAttribute('aria-label', series.map(s => {
+      const v = s.points.map(p => p[1]);
+      return s.label + ': latest ' + spec.fmt(v[v.length - 1]) + ', low ' + spec.fmt(Math.min(...v)) + ', high ' + spec.fmt(Math.max(...v));
+    }).join('. '));
+  }
+
+  function mountChart(id, spec) {
+    const canvas = $(id);
+    if (!canvas) return;
+    _charts.set(id, spec);
+    if (!canvas._wired) {
+      canvas._wired = true;
+      const track = (e) => {
+        const r = canvas.getBoundingClientRect();
+        _chartHover = { id, x: (e.clientX - r.left) / r.width };
+        drawChart(id);
+      };
+      canvas.addEventListener('pointerdown', track);
+      canvas.addEventListener('pointermove', track);
+      canvas.addEventListener('pointerleave', () => { _chartHover = null; drawChart(id); });
+    }
+    drawChart(id);
+  }
+
+  function chartSection(title, id, legend, tall) {
+    return '<div class="detail-section"><h3>' + title + '</h3>' +
+      '<canvas id="' + id + '" class="chart' + (tall ? ' tall' : '') + '"></canvas>' + (legend || '') + '</div>';
+  }
+
+  function legendHtml(items) {
+    return '<div class="legend">' + items.map(([label, colour, value, cls]) =>
+      '<span class="legend-item"><i style="background:var(' + colour + ')"></i>' + esc(label) +
+      (value ? ' <b class="' + (cls || '') + '">' + value + '</b>' : '') + '</span>').join('') + '</div>';
+  }
+
+  // Hero backdrop: the last day of CPU load as one solid shape.
+  function drawHero() {
+    const canvas = $('hero-canvas');
+    const hist = getHistory('/api/history/system', drawHero);
+    let pts = ((hist && hist.cpu) || []).filter(p => p[1] !== null);
+    const day = pts.filter(p => p[0] > nowSecs() - 86400);
+    if (day.length >= 12) pts = day;
+    if (pts.length < 12) pts = cpuHistory;
+    const c = prepCanvas(canvas);
+    if (!c || pts.length < 2) { $('hero-span').textContent = ''; return; }
+    const { ctx, w, h } = c;
+    const t0 = pts[0][0], t1 = pts[pts.length - 1][0];
+    // Scale to the peak, never below 40%, so an idle server still reads as idle.
+    const top = Math.max(40, ...pts.map(p => p[1])) * 1.05;
+    const toX = t => ((t - t0) / (t1 - t0 || 1)) * w;
+    const toY = v => h - (v / top) * h * 0.62;
+    tracePath(ctx, pts, toX, toY);
+    ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.closePath();
+    ctx.fillStyle = getComputedStyle(canvas).color;
+    ctx.fill();
+    const mins = Math.round((t1 - t0) / 60);
+    $('hero-span').textContent = 'CPU over the last ' + (mins >= 2880 ? Math.round(mins / 1440) + ' days'
+      : mins >= 90 ? Math.round(mins / 60) + ' hours' : mins >= 2 ? mins + ' minutes' : 'few moments');
+  }
+
+  // Network card: download rises above the midline, upload hangs below it.
+  function drawNetCard() {
+    const c = prepCanvas($('net-canvas'));
+    if (!c || netHistory.length < 2) return;
+    const { ctx, w, h } = c;
+    const max = Math.max(1024, ...netHistory.map(f => Math.max(f[1], f[2]))) * 1.08;
+    const mid = h / 2;
+    const x = i => (i / (netHistory.length - 1)) * w;
+    [[1, -1, '--down'], [2, 1, '--up']].forEach(([key, dir, colour]) => {
       ctx.beginPath();
-      let started = false;
-      tempHistory.forEach((f, fi) => {
-        const t = f[sensor.label];
-        if (t === undefined) return;
-        const x = toX(fi), y = toY(t);
-        if (!started) { ctx.moveTo(x, y); started = true; }
-        else ctx.lineTo(x, y);
-      });
-      if (started) ctx.stroke();
+      ctx.moveTo(x(0), mid + dir);
+      netHistory.forEach((f, i) => ctx.lineTo(x(i), mid + dir + dir * (f[key] / max) * (mid - 2)));
+      ctx.lineTo(w, mid + dir);
+      ctx.closePath();
+      ctx.fillStyle = cssVar(colour);
+      ctx.fill();
     });
   }
 
-  // ── Minecraft player-count history ──────────────────────────────────────────
+  function redrawAll() {
+    if (currentModule) _charts.forEach((_, id) => drawChart(id));
+    else { drawHero(); drawNetCard(); }
+  }
 
   function fmtGameTime(seconds) {
     if (seconds < 60) return '< 1m';
@@ -121,203 +354,6 @@
     const m = Math.floor((seconds % 3600) / 60);
     if (h === 0) return m + 'm';
     return m > 0 ? h + 'h ' + m + 'm' : h + 'h';
-  }
-
-  function drawMcGraph(canvas, history, maxPlayers) {
-    if (!canvas || !canvas.getContext || history.length < 2) return;
-    const ctx = canvas.getContext('2d');
-    const w = canvas.width;
-    const h = canvas.height;
-    if (!w || !h) return;
-    ctx.clearRect(0, 0, w, h);
-
-    const peak = Math.max(...history, 1);
-    const maxY = Math.max(maxPlayers || 1, peak);
-    const toX = (i) => (i / (history.length - 1)) * w;
-    const toY = (v) => h - 2 - (v / maxY) * (h - 14);
-
-    // Grid lines (one per player slot, max 10)
-    const step = maxY <= 10 ? 1 : Math.ceil(maxY / 10);
-    ctx.strokeStyle = '#2e2e2e';
-    ctx.lineWidth = 1;
-    ctx.fillStyle = '#555';
-    ctx.font = '9px monospace';
-    ctx.textAlign = 'left';
-    for (let v = 0; v <= maxY; v += step) {
-      const y = Math.round(toY(v)) + 0.5;
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-      ctx.fillText(v, 3, y - 2);
-    }
-
-    // Time labels
-    ctx.fillStyle = '#444';
-    ctx.textAlign = 'right';
-    const mins = Math.round(history.length * 0.5);
-    ctx.fillText('← ' + (mins >= 60 ? Math.round(mins / 60) + 'h' : mins + 'm') + ' ago', w - 4, h - 2);
-
-    // Player count line with fill
-    ctx.strokeStyle = '#4caf50';
-    ctx.fillStyle = 'rgba(76,175,80,0.12)';
-    ctx.lineWidth = 1.5;
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    history.forEach((count, i) => {
-      const x = toX(i), y = toY(count);
-      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
-    // Fill below
-    ctx.lineTo(toX(history.length - 1), h);
-    ctx.lineTo(toX(0), h);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  // ── Network rate history ─────────────────────────────────────────────────────
-
-  const NET_HISTORY_MAX = 60;
-  const netHistory = []; // array of {recv, sent}
-
-  function pushNetHistory(network) {
-    netHistory.push({ recv: network.rate_recv_bps, sent: network.rate_sent_bps });
-    if (netHistory.length > NET_HISTORY_MAX) netHistory.shift();
-  }
-
-  function drawNetGraph(canvas) {
-    if (!canvas || !canvas.getContext || netHistory.length < 2) return;
-    const ctx = canvas.getContext('2d');
-    const w = canvas.width;
-    const h = canvas.height;
-    if (!w || !h) return;
-    ctx.clearRect(0, 0, w, h);
-
-    let maxRate = 0;
-    netHistory.forEach(f => {
-      if (f.recv > maxRate) maxRate = f.recv;
-      if (f.sent > maxRate) maxRate = f.sent;
-    });
-    maxRate = (maxRate * 1.1) || 1024;
-
-    const offset = NET_HISTORY_MAX - netHistory.length;
-    const toX = (fi) => ((offset + fi) / (NET_HISTORY_MAX - 1)) * w;
-    const toY = (v)  => h - 2 - (v / maxRate) * (h - 14);
-
-    // Grid lines
-    ctx.strokeStyle = '#2e2e2e';
-    ctx.lineWidth = 1;
-    ctx.fillStyle = '#555';
-    ctx.font = '9px monospace';
-    ctx.textAlign = 'left';
-    for (let i = 0; i <= 2; i++) {
-      const v = (maxRate * i) / 2;
-      const y = Math.round(toY(v)) + 0.5;
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-      ctx.fillText(fmtBytes(v) + '/s', 3, y - 2);
-    }
-
-    const drawLine = (color, key) => {
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1.5;
-      ctx.lineJoin = 'round';
-      ctx.beginPath();
-      let started = false;
-      netHistory.forEach((f, fi) => {
-        const x = toX(fi), y = toY(f[key]);
-        if (!started) { ctx.moveTo(x, y); started = true; }
-        else ctx.lineTo(x, y);
-      });
-      if (started) ctx.stroke();
-    };
-    drawLine('#e22828', 'recv');
-    drawLine('#4caf50', 'sent');
-  }
-
-  function mountCanvas(id, drawFn) {
-    setTimeout(() => {
-      const canvas = document.getElementById(id);
-      if (!canvas) return;
-      canvas.width  = canvas.offsetWidth  || canvas.parentElement?.offsetWidth || 600;
-      canvas.height = canvas.offsetHeight || 180;
-      drawFn(canvas);
-    }, 0);
-  }
-
-  // ── Historical trend chart (timestamped data) ────────────────────────────────
-
-  function downsampleArr(arr, n) {
-    if (arr.length <= n) return arr;
-    return Array.from({length: n}, (_, i) => arr[Math.floor(i * arr.length / n)]);
-  }
-
-  function drawHistChart(canvas, points, strokeHex, fmtY) {
-    // points: [[epoch, value], ...]
-    if (!canvas || !canvas.getContext) return;
-    const valid = points.filter(p => p[1] !== null && p[1] !== undefined);
-    if (valid.length < 2) return;
-    const ctx = canvas.getContext('2d');
-    const w = canvas.width, h = canvas.height;
-    if (!w || !h) return;
-    ctx.clearRect(0, 0, w, h);
-
-    const vals = valid.map(p => p[1]);
-    let minV = Math.min(...vals);
-    let maxV = Math.max(...vals);
-    const pad = (maxV - minV) * 0.1 || 1;
-    minV = Math.max(0, minV - pad);
-    maxV = maxV + pad;
-    const range = maxV - minV || 1;
-
-    const t0 = valid[0][0];
-    const t1 = valid[valid.length - 1][0];
-    const tRange = t1 - t0 || 1;
-    const toX = t => ((t - t0) / tRange) * w;
-    const toY = v => h - 2 - ((v - minV) / range) * (h - 16);
-
-    // Y grid lines
-    ctx.strokeStyle = '#2e2e2e';
-    ctx.lineWidth = 1;
-    ctx.fillStyle = '#555';
-    ctx.font = '9px monospace';
-    ctx.textAlign = 'left';
-    for (let i = 0; i <= 3; i++) {
-      const v = minV + range * i / 3;
-      const y = Math.round(toY(v)) + 0.5;
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-      ctx.fillText(fmtY(v), 3, y - 2);
-    }
-
-    // X axis label (time span)
-    const spanSecs = tRange;
-    let timeLabel;
-    if (spanSecs >= 86400 * 2) timeLabel = Math.round(spanSecs / 86400) + 'd';
-    else if (spanSecs >= 3600) timeLabel = Math.round(spanSecs / 3600) + 'h';
-    else timeLabel = Math.round(spanSecs / 60) + 'm';
-    ctx.fillStyle = '#444';
-    ctx.textAlign = 'right';
-    ctx.fillText('← ' + timeLabel + ' ago', w - 4, h - 2);
-
-    // Parse hex colour to r,g,b for fill alpha
-    let r = 128, g = 128, b = 128;
-    if (strokeHex && strokeHex.length === 7) {
-      r = parseInt(strokeHex.slice(1, 3), 16);
-      g = parseInt(strokeHex.slice(3, 5), 16);
-      b = parseInt(strokeHex.slice(5, 7), 16);
-    }
-
-    ctx.strokeStyle = strokeHex;
-    ctx.fillStyle = `rgba(${r},${g},${b},0.12)`;
-    ctx.lineWidth = 1.5;
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    valid.forEach((p, i) => {
-      const x = toX(p[0]), y = toY(p[1]);
-      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
-    ctx.lineTo(toX(valid[valid.length - 1][0]), h);
-    ctx.lineTo(toX(valid[0][0]), h);
-    ctx.closePath();
-    ctx.fill();
   }
 
   // ── Spotify ──────────────────────────────────────────────────────────────────
@@ -329,22 +365,16 @@
   let _spPlaying = false;
   let _spProgressTimer = null;
 
+  function _paintSpProgress() {
+    if (!_spDurationMs) return;
+    const pos = Math.min(_spProgressMs + (_spPlaying ? Date.now() - _spLastPoll : 0), _spDurationMs);
+    const pct = ((pos / _spDurationMs) * 100).toFixed(1) + '%';
+    ['spotify-bar', 'sp-det-bar'].forEach(id => { if ($(id)) $(id).style.width = pct; });
+    ['spotify-pos', 'sp-det-pos'].forEach(id => { if ($(id)) $(id).textContent = fmtMs(pos); });
+  }
+
   function _startSpProgressTimer() {
-    if (_spProgressTimer) return;
-    _spProgressTimer = setInterval(() => {
-      if (!_spPlaying || !_spDurationMs) return;
-      const elapsed = Date.now() - _spLastPoll;
-      const pos = Math.min(_spProgressMs + elapsed, _spDurationMs);
-      const pct = (pos / _spDurationMs) * 100;
-      const bar = $('spotify-bar');
-      const posEl = $('spotify-pos');
-      if (bar) bar.style.width = pct.toFixed(1) + '%';
-      if (posEl) posEl.textContent = fmtMs(pos);
-      const dBar = $('sp-det-bar');
-      const dPos = $('sp-det-pos');
-      if (dBar) dBar.style.width = pct.toFixed(1) + '%';
-      if (dPos) dPos.textContent = fmtMs(pos);
-    }, 500);
+    if (!_spProgressTimer) _spProgressTimer = setInterval(_paintSpProgress, 500);
   }
 
   async function _spotifyControl(action, params) {
@@ -360,6 +390,13 @@
     }
   }
 
+  function _setSpotifyBackdrop(url) {
+    const bg = $('spotify-bg');
+    if (bg._url === url) return;
+    bg._url = url;
+    bg.style.backgroundImage = url ? 'url(' + JSON.stringify(url) + ')' : '';
+  }
+
   function renderSpotify(sp) {
     const card = $('card-spotify');
     if (!sp || !sp.configured) {
@@ -367,8 +404,7 @@
       return;
     }
     card.style.display = '';
-    const chev = $('spotify-chevron');
-    if (chev) chev.style.display = sp.authorized ? '' : 'none';
+    _setSpotifyBackdrop(sp.authorized && sp.active ? sp.art_url || '' : '');
 
     if (!sp.authorized) {
       $('spotify-meta').textContent = 'not authorised';
@@ -377,18 +413,18 @@
             '<a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Spotify app settings</a>:' +
             '<br><code>' + esc(sp.redirect_uri) + '</code></p>'
         : '';
-      $('spotify-body').innerHTML =
+      setHTML($('spotify-body'),
         '<div class="spotify-auth">' +
           '<p>Authorise Brainless-Dash to read and control Spotify playback.</p>' +
           uriNote +
           '<a href="/api/spotify/auth" class="spotify-auth-btn">Connect Spotify</a>' +
-        '</div>';
+        '</div>');
       return;
     }
 
     if (!sp.active) {
       $('spotify-meta').textContent = sp.device_name || 'idle';
-      $('spotify-body').innerHTML = '<div class="spotify-idle">No active playback</div>';
+      setHTML($('spotify-body'), '<div class="spotify-idle">No active playback</div>');
       _spPlaying = false;
       return;
     }
@@ -399,8 +435,6 @@
     _spDurationMs  = sp.duration_ms || 0;
     _spPlaying     = sp.is_playing;
     _startSpProgressTimer();
-
-    const pct = _spDurationMs > 0 ? Math.min(100, (_spProgressMs / _spDurationMs) * 100) : 0;
 
     $('spotify-meta').textContent = sp.device_name || '';
 
@@ -419,18 +453,18 @@
         '</label>'
       : '';
 
-    $('spotify-body').innerHTML =
+    const rebuilt = setHTML($('spotify-body'),
       '<div class="spotify-now-playing">' +
         artHtml +
         '<div class="spotify-info">' +
-          '<div class="spotify-track">' + esc(sp.track || '—') + '</div>' +
-          '<div class="spotify-artist">' + esc(sp.artist || '—') + '</div>' +
+          '<div class="spotify-track">' + esc(sp.track || '--') + '</div>' +
+          '<div class="spotify-artist">' + esc(sp.artist || '--') + '</div>' +
           (sp.album ? '<div class="spotify-album">' + esc(sp.album) + '</div>' : '') +
         '</div>' +
       '</div>' +
       '<div class="spotify-progress">' +
-        '<span id="spotify-pos" class="spotify-time">' + fmtMs(sp.progress_ms) + '</span>' +
-        '<div class="bar spotify-prog-bar"><div class="bar-fill spotify-prog-fill" id="spotify-bar" style="width:' + pct.toFixed(1) + '%"></div></div>' +
+        '<span id="spotify-pos" class="spotify-time"></span>' +
+        '<div class="bar spotify-prog-bar"><div class="bar-fill spotify-prog-fill" id="spotify-bar"></div></div>' +
         '<span class="spotify-time">' + fmtMs(sp.duration_ms) + '</span>' +
       '</div>' +
       '<div class="spotify-controls">' +
@@ -454,7 +488,9 @@
             : '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>') +
         '</button>' +
         volHtml +
-      '</div>';
+      '</div>');
+    _paintSpProgress();
+    if (!rebuilt) return;
 
     // Wire buttons
     const nextRepeat = { off: 'context', context: 'track', track: 'off' }[sp.repeat] || 'off';
@@ -520,45 +556,64 @@
       if (data && data.error) {
         card.style.display = '';
         $('weather-location').textContent = 'unavailable';
-        $('weather-body').innerHTML = '<div class="empty">Weather unavailable: ' + esc(data.error) + '</div>';
+        card.dataset.sky = '';
+        setHTML($('weather-body'), '<div class="empty">Weather unavailable: ' + esc(data.error) + '</div>');
+        syncNav();
       }
       return;
     }
     card.style.display = '';
     $('weather-location').textContent = data.location || '';
+    card.dataset.sky = !data.is_day ? 'night' : data.icon === 'clear' || data.icon === 'partly-cloudy' ? 'clear' : /rain|drizzle|showers|thunder/.test(data.icon) && !/snow/.test(data.icon) ? 'rain' : 'grey';
 
-    const t  = data.temp  != null ? Math.round(data.temp)  : '—';
+    const t  = data.temp  != null ? Math.round(data.temp)  : '--';
     const fl = data.feels_like != null ? Math.round(data.feels_like) : null;
-    const hi = data.high != null ? Math.round(data.high) : '—';
-    const lo = data.low  != null ? Math.round(data.low)  : '—';
+    const hi = data.high != null ? Math.round(data.high) : '--';
+    const lo = data.low  != null ? Math.round(data.low)  : '--';
     const u  = data.temp_unit || '°C';
     const wu = data.wind_unit || 'km/h';
 
     const feelsHtml = fl != null && fl !== t
-      ? '<div class="wx-feels">Feels like ' + fl + u + '</div>'
+      ? ', feels like ' + fl + '°'
       : '';
 
-    const detailItems = [
-      '<span class="wx-detail-item"><span class="wx-detail-label">High</span><span class="wx-detail-val">' + hi + u + '</span></span>',
-      '<span class="wx-detail-item"><span class="wx-detail-label">Low</span><span class="wx-detail-val">' + lo + u + '</span></span>',
-      data.humidity != null ? '<span class="wx-detail-item"><span class="wx-detail-label">Humidity</span><span class="wx-detail-val">' + data.humidity + '%</span></span>' : '',
-      data.wind != null ? '<span class="wx-detail-item"><span class="wx-detail-label">Wind</span><span class="wx-detail-val">' + Math.round(data.wind) + ' ' + wu + '</span></span>' : '',
-      data.precip_pct != null ? '<span class="wx-detail-item"><span class="wx-detail-label">Rain</span><span class="wx-detail-val">' + data.precip_pct + '%</span></span>' : '',
-    ].filter(Boolean).join('');
+    const item = (label, val) => '<div><dt>' + label + '</dt><dd>' + val + '</dd></div>';
+    const facts =
+      item('High', hi + '°') + item('Low', lo + '°') +
+      (data.precip_pct != null ? item('Rain', data.precip_pct + '%') : '') +
+      (data.wind != null ? item('Wind', Math.round(data.wind) + ' ' + esc(wu)) : '') +
+      (data.humidity != null ? item('Humidity', data.humidity + '%') : '');
 
-    $('weather-body').innerHTML =
+    setHTML($('weather-body'),
       '<div class="wx-main">' +
-        '<div class="wx-icon-wrap">' + _wxIcon(data.icon, data.is_day) + '</div>' +
-        '<div class="wx-current">' +
-          '<div class="wx-temp">' + t + u + '</div>' +
-          '<div class="wx-condition">' + esc(data.condition) + '</div>' +
-          feelsHtml +
-        '</div>' +
+        '<div class="wx-temp">' + t + '<sup>' + esc(u) + '</sup></div>' +
+        _wxIcon(data.icon, data.is_day) +
       '</div>' +
-      '<div class="wx-details">' + detailItems + '</div>';
+      '<div class="wx-condition">' + esc(data.condition) + feelsHtml + '</div>' +
+      '<dl class="facts">' + facts + '</dl>');
+    syncNav();
   }
 
+  let _weatherBusy = false;
+
+  function _fetchWeather() {
+    if (!_weatherCoords || _weatherBusy || _enabled.weather === false) return;
+    _weatherBusy = true;
+    const { lat, lon } = _weatherCoords;
+    fetch('/api/weather?lat=' + encodeURIComponent(lat) + '&lon=' + encodeURIComponent(lon), { cache: 'no-store' })
+      .then(r => r.ok ? r.json() : Promise.reject('HTTP ' + r.status))
+      .then(data => { if (_enabled.weather !== false) renderWeather(data); })
+      .catch(e => console.error('Weather fetch failed:', e))
+      .finally(() => { _weatherBusy = false; });
+  }
+
+  let _weatherStarted = false;
+
+  // Called on every render, so switching weather on takes effect without a reload.
   function _startWeatherPolling() {
+    if (_weatherCoords && $('card-weather').style.display === 'none') _fetchWeather();
+    if (_weatherStarted) return;
+    _weatherStarted = true;
     if (!navigator.geolocation) {
       $('card-weather').style.display = '';
       $('weather-location').textContent = 'unavailable';
@@ -566,20 +621,11 @@
       return;
     }
 
-    const fetchWeather = () => {
-      if (!_weatherCoords) return;
-      const { lat, lon } = _weatherCoords;
-      fetch('/api/weather?lat=' + encodeURIComponent(lat) + '&lon=' + encodeURIComponent(lon), { cache: 'no-store' })
-        .then(r => r.ok ? r.json() : Promise.reject('HTTP ' + r.status))
-        .then(data => renderWeather(data))
-        .catch(e => console.error('Weather fetch failed:', e));
-    };
-
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         _weatherCoords = { lat: pos.coords.latitude, lon: pos.coords.longitude };
-        fetchWeather();
-        setInterval(fetchWeather, 10 * 60 * 1000); // re-poll every 10 min
+        _fetchWeather();
+        setInterval(_fetchWeather, 10 * 60 * 1000); // re-poll every 10 min
       },
       (err) => {
         // Permission denied or unavailable — keep card hidden
@@ -593,7 +639,7 @@
 
   function renderWeatherDetail(data) {
     if (!data || !data.available) {
-      $('detail-body').innerHTML = '<div class="detail-section"><div class="empty">Weather unavailable</div></div>';
+      setDetail('<div class="detail-section"><div class="empty">Weather unavailable</div></div>');
       $('detail-meta').textContent = '';
       return;
     }
@@ -609,8 +655,8 @@
       const days = data.forecast.map(day => {
         const dt      = new Date(day.date + 'T12:00:00');
         const dayName = dt.toLocaleDateString('en-AU', { weekday: 'short' });
-        const hi      = day.high  != null ? Math.round(day.high)  + esc(u) : '—';
-        const lo      = day.low   != null ? Math.round(day.low)   + esc(u) : '—';
+        const hi      = day.high  != null ? Math.round(day.high)  + esc(u) : '--';
+        const lo      = day.low   != null ? Math.round(day.low)   + esc(u) : '--';
         const precip  = day.precip_pct != null ? day.precip_pct + '%' : '';
         const windStr = day.wind_max != null
           ? Math.round(day.wind_max) + ' ' + esc(wu) + (day.wind_dir != null ? ' ' + _windDir(day.wind_dir) : '')
@@ -644,10 +690,10 @@
         // Sample every 3 hours
         const rows = hours.filter((_, i) => i % 3 === 0).map(h => {
           const time   = h.time.substring(11, 16);
-          const wave   = h.wave_height   != null ? h.wave_height.toFixed(1)   + ' m' : '—';
-          const swell  = h.swell_height  != null ? h.swell_height.toFixed(1)  + ' m' : '—';
-          const dir    = h.swell_dir     != null ? _windDir(h.swell_dir)              : '—';
-          const period = h.swell_period  != null ? h.swell_period.toFixed(0)  + ' s' : '—';
+          const wave   = h.wave_height   != null ? h.wave_height.toFixed(1)   + ' m' : '--';
+          const swell  = h.swell_height  != null ? h.swell_height.toFixed(1)  + ' m' : '--';
+          const dir    = h.swell_dir     != null ? _windDir(h.swell_dir)              : '--';
+          const period = h.swell_period  != null ? h.swell_period.toFixed(0)  + ' s' : '--';
           return '<div class="marine-row">' +
             '<span class="marine-time">'   + esc(time)   + '</span>' +
             '<span class="marine-wave">'   + esc(wave)   + '</span>' +
@@ -667,7 +713,7 @@
         dayBlocks + '</div>';
     }
 
-    $('detail-body').innerHTML = forecastHtml + marineHtml;
+    setDetail(forecastHtml + marineHtml);
   }
 
   // ── Layout drag-to-reorder ───────────────────────────────────────────────────
@@ -675,9 +721,6 @@
   let _layoutUnlocked = false;
   let _dragState      = null;
   let _refreshTimer   = null;
-
-  const _LOCK_SVG   = '<svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="4" y="10" width="12" height="9" rx="1.5"/><path d="M7 10V7.5a3 3 0 016 0V10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
-  const _UNLOCK_SVG = '<svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="4" y="10" width="12" height="9" rx="1.5"/><path d="M7 10V7a3 3 0 016 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
 
   function _saveCardOrder() {
     const ids = Array.from(document.querySelectorAll('.content > .card'))
@@ -700,6 +743,8 @@
   function _onDragPointerDown(e) {
     if (!_layoutUnlocked || _dragState) return;
     if (e.target.closest('a, button, input, label')) return;
+    // Touch drags start from the grip only, so the page can still be scrolled.
+    if (e.pointerType !== 'mouse' && !e.target.closest('.grip')) return;
     e.preventDefault();
 
     const card = e.currentTarget;
@@ -730,8 +775,8 @@
 
     const ph = document.createElement('div');
     ph.className = 'card-drag-placeholder';
-    ph.style.gridColumn = getComputedStyle(card).gridColumn;
-    ph.style.height     = rect.height + 'px';
+    ph.style.flex   = getComputedStyle(card).flex;
+    ph.style.height = rect.height + 'px';
     content.insertBefore(ph, card);
     card.style.display = 'none';
 
@@ -756,6 +801,9 @@
     const { ghost, ph, offsetX, offsetY } = _dragState;
     ghost.style.left = (e.clientX - offsetX) + 'px';
     ghost.style.top  = (e.clientY - offsetY) + 'px';
+
+    if (e.clientY < 90) window.scrollBy(0, -14);
+    else if (e.clientY > window.innerHeight - 110) window.scrollBy(0, 14);
 
     const content  = document.querySelector('.content');
     const ghostCY  = e.clientY - offsetY + ghost.offsetHeight / 2;
@@ -796,7 +844,7 @@
       ghost.remove();
       ph.remove();
       _saveCardOrder();
-      _refreshTimer = setInterval(() => { if (currentModule) renderDetail(); else tick(); }, REFRESH_MS);
+      _restartTimer();
     }
 
     _dragState = null;
@@ -806,402 +854,296 @@
     _layoutUnlocked = false;
     document.querySelector('.content').classList.remove('layout-unlocked');
     const btn = $('layout-lock-btn');
-    btn.innerHTML = _LOCK_SVG;
+    btn.innerHTML = icon('lock');
     btn.setAttribute('aria-pressed', 'false');
     btn.title = 'Unlock layout to rearrange cards';
     btn.classList.remove('unlocked');
     document.querySelectorAll('.content > .card').forEach(c => {
       c.removeEventListener('pointerdown', _onDragPointerDown);
+      c.querySelectorAll('.grip').forEach(g => g.remove());
     });
     _saveCardOrder();
   }
 
   function _setLayoutUnlocked() {
+    if (currentModule) location.hash = '#/';
     _layoutUnlocked = true;
     document.querySelector('.content').classList.add('layout-unlocked');
     const btn = $('layout-lock-btn');
-    btn.innerHTML = _UNLOCK_SVG;
+    btn.innerHTML = icon('unlock');
     btn.setAttribute('aria-pressed', 'true');
     btn.title = 'Lock layout';
     btn.classList.add('unlocked');
     document.querySelectorAll('.content > .card').forEach(c => {
       c.removeEventListener('pointerdown', _onDragPointerDown);
       c.addEventListener('pointerdown', _onDragPointerDown);
+      if (!c.querySelector('.grip')) c.insertAdjacentHTML('beforeend', '<span class="grip">' + icon('grip') + '</span>');
     });
   }
 
-  // ── Sonarr change detection ──────────────────────────────────────────────────
+  // ── Overview cards ───────────────────────────────────────────────────────────
 
-  let _sonarrHash = '';
-  function sonarrKey(episodes) {
-    return episodes.map(e => e.air_date + e.show + e.episode + e.downloaded).join('|');
+  function progressRow(name, right, pct, sub, cls) {
+    return '<div class="row"><div class="row-head"><span class="row-name">' + name + '</span><span>' + right + '</span></div>' +
+      (sub ? '<div class="row-sub">' + sub + '</div>' : '') +
+      '<div class="bar"><div class="bar-fill ' + (cls || '') + '" style="width:' + pct + '%"></div></div></div>';
   }
 
-  // ── Main render ──────────────────────────────────────────────────────────────
+  const empty = (text) => '<div class="empty">' + text + '</div>';
+  const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
+
+  let _enabled = {}; // module -> false when switched off on the settings page
+
+  // Show a card only when its module is on and configured. Returns true if so.
+  function showCard(name, data) {
+    const show = !!data && _enabled[name] !== false;
+    $('card-' + name).style.display = show ? '' : 'none';
+    return show;
+  }
+
+  // Things worth a look right now, each linking to its detail view.
+  function findIssues(d) {
+    const out = [];
+    const add = (mod, text, crit) => { if (_enabled[mod] !== false) out.push({ mod, text, crit }); };
+    if (d.memory.percent >= 90) add('resources', 'Memory ' + d.memory.percent.toFixed(0) + '% used', true);
+    d.storage.disks.forEach(k => { if (k.percent >= 90) add('storage', k.name + ' ' + k.percent.toFixed(0) + '% full', true); });
+    (d.temps || []).forEach(t => {
+      const cls = tempClass(t.current, t.high, t.critical);
+      if (cls) add('temps', t.label + ' at ' + t.current.toFixed(0) + '°C', cls === 'crit');
+    });
+    [['plex', 'Plex'], ['sonarr', 'Sonarr'], ['sabnzbd', 'SABnzbd'], ['qbittorrent', 'qBittorrent'], ['unifi', 'UniFi'], ['cabinet', 'Cabinet sensor']]
+      .forEach(([key, label]) => { if (d[key] && !d[key].available) add(key, label + ' unavailable'); });
+    if (d.minecraft && !d.minecraft.online) add('minecraft', 'Minecraft offline');
+    const uf = d.unifi;
+    if (uf && uf.available) {
+      if (uf.wan_status != null && uf.wan_status !== 'ok') add('unifi', 'WAN down', true);
+      if (uf.ap_online < uf.ap_total) add('unifi', plural(uf.ap_total - uf.ap_online, 'UniFi device') + ' offline');
+    }
+    return out.sort((a, b) => (b.crit ? 1 : 0) - (a.crit ? 1 : 0));
+  }
+
+  function renderHero(d) {
+    const { cpu, memory: m } = d;
+    pushFrame(cpuHistory, [nowSecs(), cpu.percent]);
+    // Colour follows load. CPU is averaged over 3 polls so a brief spike does not flash.
+    const last = cpuHistory.slice(-3);
+    const heat = Math.max(last.reduce((a, f) => a + f[1], 0) / last.length, m.percent);
+    $('card-resources').dataset.heat = barClass(heat);
+    $('cpu-percent').textContent = cpu.percent.toFixed(0);
+    $('mem-percent').textContent = m.percent.toFixed(0);
+    $('mem-bar').style.width = m.percent + '%';
+    $('mem-used').textContent = fmtBytes(m.used);
+    $('mem-total').textContent = fmtBytes(m.total);
+    $('load1').textContent = [cpu.load_1m, cpu.load_5m, cpu.load_15m].map(v => v.toFixed(2)).join('  ');
+    $('cores').textContent = cpu.cores + ' / ' + cpu.threads + ' threads';
+    $('cpu-freq').textContent = cpu.freq_mhz ? (cpu.freq_mhz / 1000).toFixed(2) + ' GHz' : '--';
+    $('swap').textContent = m.swap_total > 0 ? m.swap_percent.toFixed(0) + '% of ' + fmtBytes(m.swap_total) : 'none';
+    drawHero();
+  }
+
+  function renderStorage(disks) {
+    if (!disks.length) {
+      setHTML($('disk-list'), empty('No mounts found'));
+      $('storage-summary').textContent = '';
+      return;
+    }
+    const used = disks.reduce((a, k) => a + k.used, 0), size = disks.reduce((a, k) => a + k.total, 0);
+    $('storage-summary').textContent = fmtBytes(size - used) + ' free of ' + fmtBytes(size);
+    $('disk-list').classList.toggle('many', disks.length > 12);
+    setHTML($('disk-list'), disks.map(k =>
+      '<div class="bay ' + barClass(k.percent) + '" title="' + esc(k.name) + ': ' + fmtBytes(k.used) + ' of ' + fmtBytes(k.total) + ' used">' +
+        '<div class="bay-slot"><i style="height:' + k.percent + '%"></i></div>' +
+        '<b>' + k.percent.toFixed(0) + '%</b><span>' + esc(k.name) + '</span><small>' + fmtBytes(k.free) + ' free</small>' +
+      '</div>').join(''));
+  }
+
+  function renderTemps(temps, fans) {
+    $('temp-count').textContent = temps.length ? plural(temps.length, 'sensor') + (fans.length ? ', ' + plural(fans.length, 'fan') : '') : '';
+    if (!temps.length) {
+      setHTML($('sensor-list'), empty('No sensors detected (mount /sys in container)'));
+      return;
+    }
+    // Bar runs from 20 to 100 °C.
+    const pos = (t) => Math.max(3, Math.min(100, (t - 20) / 0.8));
+    setHTML($('sensor-list'),
+      temps.map(s => '<div class="sensor"><span>' + esc(s.label) + '</span>' +
+        '<div class="heat"><i class="' + tempClass(s.current, s.high, s.critical) + '" style="width:' + pos(s.current).toFixed(0) + '%"></i></div>' +
+        '<b class="' + tempClass(s.current, s.high, s.critical) + '">' + s.current.toFixed(0) + '°</b></div>').join('') +
+      (fans.length ? '<div class="fans">' + fans.map((f, i) =>
+        '<div class="fan">' + icon('fan', 'ico fan-ico') + '<b id="fan-' + i + '"></b><span>' + esc(f.label) + '</span></div>').join('') + '</div>' : ''));
+    // Fans turn at a speed relative to their real RPM. Set only on a real change
+    // of pace, because altering the duration makes a running animation jump.
+    fans.forEach((f, i) => {
+      const el = $('fan-' + i);
+      if (!el) return;
+      el.textContent = f.rpm.toLocaleString() + ' rpm';
+      const secs = Math.max(0.5, Math.min(6, 1800 / f.rpm)).toFixed(1) + 's';
+      const ico = el.previousElementSibling;
+      if (ico.style.animationDuration !== secs) ico.style.animationDuration = secs;
+    });
+  }
+
+  function epBadge(ep) {
+    return ep.downloaded
+      ? '<span class="sonarr-badge downloaded">Downloaded</span>'
+      : '<span class="sonarr-badge upcoming">Upcoming</span>';
+  }
+
+  const epCode = (season, episode) => 'S' + String(season).padStart(2, '0') + 'E' + String(episode).padStart(2, '0');
+
+  function renderSonarr(sonarr) {
+    const list = $('sonarr-list');
+    $('sonarr-count').textContent = '';
+    if (!sonarr.available) { setHTML(list, empty('Sonarr unavailable' + (sonarr.error ? ': ' + esc(sonarr.error) : ''))); return; }
+    if (!sonarr.episodes.length) { setHTML(list, empty('No episodes in the next 5 days')); return; }
+    $('sonarr-count').textContent = plural(sonarr.episodes.length, 'episode');
+    const days = new Map();
+    sonarr.episodes.forEach(ep => { if (!days.has(ep.air_date)) days.set(ep.air_date, []); days.get(ep.air_date).push(ep); });
+    setHTML(list, [...days.values()].map(eps =>
+      '<div class="day"><h3>' + esc(eps[0].day_label) + '</h3><div>' + eps.map(ep =>
+        '<div class="ep' + (ep.downloaded ? ' got' : '') + '"><b>' + esc(ep.show) + '</b>' +
+        '<span>' + epCode(ep.season, ep.episode) + ', ' + esc(ep.title) + '</span>' + epBadge(ep) + '</div>').join('') +
+      '</div></div>').join(''));
+  }
+
+  function renderPlex(plex) {
+    const list = $('plex-streams');
+    $('plex-count').textContent = '';
+    if (!plex.available) { setHTML(list, empty('Plex unavailable' + (plex.error ? ': ' + esc(plex.error) : ''))); return; }
+    $('plex-count').textContent = plural(plex.stream_count, 'stream');
+    if (!plex.sessions.length) { setHTML(list, empty('No active streams')); return; }
+    setHTML(list, plex.sessions.map(s => progressRow(
+      esc(s.show || s.title),
+      s.transcoding ? '<em class="warn">Transcoding</em>' : '<em class="ok">Direct play</em>',
+      s.progress_pct,
+      (s.show ? esc(s.title) + '<br>' : '') + esc(s.user) + ' on ' + esc(s.player) + (s.state === 'paused' ? ', paused' : ''),
+      'plex')).join(''));
+  }
+
+  function renderUnifi(uf) {
+    const wan = uf.available && uf.wan_status != null;
+    $('unifi-wan-row').style.display = wan ? '' : 'none';
+    $('unifi-meta').textContent = !uf.available ? 'unavailable' : wan ? (uf.wan_status === 'ok' ? 'WAN up' : 'WAN down') : 'online';
+    $('unifi-clients').textContent = uf.available ? uf.clients : '--';
+    $('unifi-aps').textContent = uf.available ? uf.ap_online + '/' + uf.ap_total : '--';
+    if (wan) {
+      $('unifi-down').textContent = fmtRate(uf.wan_down_bps);
+      $('unifi-up').textContent = fmtRate(uf.wan_up_bps);
+    }
+  }
+
+  function renderCabinet(cab) {
+    $('cabinet-meta').textContent = !cab.available ? 'unavailable' : cab.stale ? 'last reading' : '';
+    $('cabinet-temp').textContent = cab.available ? cab.temperature_c.toFixed(1) + '°' : '--';
+    $('cabinet-humidity').textContent = cab.available ? cab.humidity.toFixed(0) + '%' : '--';
+  }
+
+  function renderMinecraft(mc) {
+    if (!mc.online) {
+      $('mc-count').textContent = 'offline';
+      setHTML($('mc-body'), empty(esc(mc.error || 'Server unreachable')));
+      return;
+    }
+    $('mc-count').textContent = mc.latency_ms != null ? Math.round(mc.latency_ms) + ' ms' : 'online';
+    const motd = (mc.motd || '').split('\n').filter(Boolean).map(l => '<div>' + esc(l) + '</div>').join('');
+    const slots = mc.players_max <= 40
+      ? '<div class="slots" aria-hidden="true">' + Array.from({ length: mc.players_max }, (_, i) => '<i' + (i < mc.players_online ? ' class="on"' : '') + '></i>').join('') + '</div>'
+      : '<div class="bar"><div class="bar-fill mc" style="width:' + (mc.players_online / mc.players_max * 100) + '%"></div></div>';
+    const names = mc.players.map(p => '<span class="mc-player">' + esc(p) + '</span>');
+    if (mc.hidden_players > 0) names.push('<span class="mc-player mc-player-hidden">+' + mc.hidden_players + ' hidden</span>');
+    const facts = [esc(mc.version || 'unknown version')];
+    if (mc.gamemode) facts.push(esc(mc.gamemode) + (mc.hardcore ? ', hardcore' : ''));
+    if (mc.mod_count > 0) facts.push(plural(mc.mod_count, 'mod'));
+    if (mc.enforces_secure_chat) facts.push('secure chat');
+    setHTML($('mc-body'),
+      '<div class="mc-top">' + (mc.favicon ? '<img class="mc-favicon" src="' + esc(mc.favicon) + '" alt="">' : '') +
+        '<div class="fig"><b>' + mc.players_online + '<small>/' + mc.players_max + '</small></b><span>Players online</span></div></div>' +
+      slots + (names.length ? '<div class="mc-players">' + names.join('') + '</div>' : '') +
+      '<div class="mc-motd">' + motd + '</div><div class="row-sub">' + facts.join(' · ') + '</div>');
+  }
+
+  function renderSabnzbd(sab) {
+    $('sabnzbd-meta').textContent = sab.available ? sab.status + (sab.queue_count ? ', ' + plural(sab.queue_count, 'item') : '') : 'unavailable';
+    $('sabnzbd-speed').textContent = sab.available ? (sab.speed ? sab.speed + '/s' : '0 B/s') : '--';
+    $('sabnzbd-sizeleft').textContent = sab.available ? sab.size_left || '0 B' : '--';
+    setHTML($('sabnzbd-slots'), sab.available
+      ? sab.slots.map(s => progressRow(esc(s.filename), s.percent.toFixed(0) + '%', s.percent.toFixed(0))).join('')
+      : empty(esc(sab.error || 'SABnzbd unavailable')));
+  }
+
+  function renderQb(qb) {
+    $('qb-meta').textContent = qb.available ? plural(qb.total, 'torrent') : 'unavailable';
+    $('qb-dl').textContent = qb.available ? fmtRate(qb.dl_speed) : '--';
+    $('qb-ul').textContent = qb.available ? fmtRate(qb.ul_speed) : '--';
+    const parts = [['Downloading', qb.downloading, 'dl'], ['Seeding', qb.seeding, 'up'], ['Paused', qb.paused, 'off']];
+    setHTML($('qb-split'), qb.available
+      ? '<div class="split" aria-hidden="true">' + parts.filter(p => p[1]).map(p => '<i class="' + p[2] + '" style="flex:' + p[1] + '"></i>').join('') + '</div>' +
+        '<div class="split-key">' + parts.map(p => '<span><i class="' + p[2] + '"></i><b>' + p[1] + '</b> ' + p[0].toLowerCase() + '</span>').join('') + '</div>'
+      : empty(esc(qb.error || 'qBittorrent unavailable')));
+  }
 
   function render(d) {
     $('hostname').textContent = d.hostname || 'unknown';
-    $('status-dot').className = 'dot dot-on';
+    $('uptime').textContent = 'Up ' + fmtUptime(d.uptime);
 
-    // CPU & Memory (merged with system info)
-    $('uptime').textContent = 'up ' + fmtUptime(d.uptime);
-    $('load1').textContent  = d.cpu.load_1m.toFixed(2) + ' · ' + d.cpu.load_5m.toFixed(2) + ' · ' + d.cpu.load_15m.toFixed(2);
-    $('cores').textContent  = d.cpu.cores + ' / ' + d.cpu.threads + 't';
+    _enabled = d.modules || {};
+    const issues = findIssues(d);
+    setHTML($('issues'), issues.length
+      ? issues.map(i => '<a class="issue' + (i.crit ? ' crit' : '') + '" href="#/' + i.mod + '">' + icon('alert') + esc(i.text) + '</a>').join('')
+      : '<span class="issue clear">' + icon('check') + 'Nothing needs attention</span>');
 
-    const cpuPct = d.cpu.percent;
-    $('cpu-percent').textContent = cpuPct.toFixed(0);
-    $('cpu-freq').textContent = d.cpu.freq_mhz ? '@ ' + (d.cpu.freq_mhz / 1000).toFixed(2) + ' GHz' : '';
-    const cpuBar = $('cpu-bar');
-    cpuBar.style.width = cpuPct + '%';
-    cpuBar.className = 'bar-fill ' + barClass(cpuPct);
-
-    const m = d.memory;
-    $('mem-used').textContent = fmtBytes(m.used);
-    $('mem-total').textContent = fmtBytes(m.total);
-    const memBar = $('mem-bar');
-    memBar.style.width = m.percent + '%';
-    memBar.className = 'bar-fill ' + barClass(m.percent);
-    $('mem-available').textContent = fmtBytes(m.available);
-    $('swap').textContent = m.swap_total > 0
-      ? fmtBytes(m.swap_used) + ' / ' + fmtBytes(m.swap_total) + ' (' + m.swap_percent.toFixed(0) + '%)'
-      : 'none';
-
-    // Temperatures
-    const temps = d.temps || [];
-    const fans  = d.fans  || [];
-    if (temps.length > 0) pushTempHistory(temps);
+    if ((d.temps || []).length) pushTempHistory(d.temps);
     pushNetHistory(d.network);
 
-    if (temps.length === 0) {
-      $('temp-count').textContent = '0 sensors';
-      $('sensor-list').innerHTML = '<div class="empty">no sensors detected (mount /sys in container)</div>';
-    } else {
-      const fanLabel = fans.length ? ' · ' + fans.length + (fans.length === 1 ? ' fan' : ' fans') : '';
-      $('temp-count').textContent = temps.length + (temps.length === 1 ? ' sensor' : ' sensors') + fanLabel;
-      const rows = temps.map((s, si) => {
-        const color = TEMP_COLORS[si % TEMP_COLORS.length];
-        const cls = tempClass(s.current, s.high, s.critical);
-        return '<div class="sensor-row">' +
-          '<span class="sensor-row-dot" style="background:' + color + '"></span>' +
-          '<span class="sensor-row-label">' + esc(s.label) + '</span>' +
-          '<span class="sensor-row-value ' + cls + '">' + s.current.toFixed(1) + '°C</span>' +
-          '</div>';
-      });
-      if (fans.length) {
-        rows.push('<div class="sensor-sep"></div>');
-        fans.forEach(f => {
-          rows.push('<div class="sensor-row">' +
-            '<span class="sensor-row-dot" style="background:var(--border)"></span>' +
-            '<span class="sensor-row-label">' + esc(f.label) + '</span>' +
-            '<span class="sensor-row-value">' + f.rpm.toLocaleString() + ' RPM</span>' +
-            '</div>');
-        });
-      }
-      $('sensor-list').innerHTML = rows.join('');
-    }
+    ['resources', 'temps', 'storage', 'network'].forEach(m => showCard(m, true));
+    if (_enabled.weather === false) showCard('weather', false);
+    else _startWeatherPolling();
 
-    // Storage
-    const dList = $('disk-list');
-    let totalUsed = 0, totalSize = 0;
-    if (!d.storage.disks.length) {
-      dList.innerHTML = '<div class="empty">no mounts found</div>';
-      $('storage-summary').textContent = '0 mounts';
-    } else {
-      dList.innerHTML = d.storage.disks.map(disk => {
-        totalUsed += disk.used;
-        totalSize += disk.total;
-        return '<div class="disk-item">' +
-          '<div class="disk-head">' +
-            '<span class="disk-name">' + esc(disk.name) + '</span>' +
-            '<span class="disk-stats">' + fmtBytes(disk.used) + ' / ' + fmtBytes(disk.total) + ' (' + disk.percent.toFixed(0) + '%)</span>' +
-          '</div>' +
-          '<div class="bar"><div class="bar-fill ' + barClass(disk.percent) + '" style="width:' + disk.percent + '%"></div></div>' +
-          '</div>';
-      }).join('');
-      const overall = totalSize > 0 ? ((totalUsed / totalSize) * 100).toFixed(0) : 0;
-      $('storage-summary').textContent = fmtBytes(totalUsed) + ' / ' + fmtBytes(totalSize) + ' (' + overall + '%)';
-    }
-
-    // Network
+    renderHero(d);
+    renderStorage(d.storage.disks);
+    renderTemps(d.temps || [], d.fans || []);
     $('net-down').textContent = fmtRate(d.network.rate_recv_bps);
     $('net-up').textContent   = fmtRate(d.network.rate_sent_bps);
-    const ifaceCount = (d.network.interfaces || []).length;
-    $('net-iface-count').textContent = ifaceCount + (ifaceCount === 1 ? ' interface' : ' interfaces');
+    $('net-iface-count').textContent = plural((d.network.interfaces || []).length, 'interface');
+    drawNetCard();
 
-    // Sonarr — skip DOM rebuild if episodes haven't changed
-    const sonarrCard = $('card-sonarr');
-    if (d.sonarr) {
-      sonarrCard.style.display = '';
-      const sonarr = d.sonarr;
-      const list = $('sonarr-list');
-      if (!sonarr.available) {
-        const msg = sonarr.error ? 'sonarr unavailable: ' + esc(sonarr.error) : 'sonarr unavailable';
-        list.innerHTML = '<div class="empty">' + msg + '</div>';
-        $('sonarr-count').textContent = '';
-      } else {
-        const hash = sonarrKey(sonarr.episodes);
-        if (hash !== _sonarrHash) {
-          _sonarrHash = hash;
-          if (!sonarr.episodes.length) {
-            list.innerHTML = '<div class="empty">no episodes in the next 5 days</div>';
-            $('sonarr-count').textContent = 'nothing upcoming';
-          } else {
-            $('sonarr-count').textContent = sonarr.episodes.length + (sonarr.episodes.length === 1 ? ' episode' : ' episodes');
-            const days = [], dayMap = {};
-            sonarr.episodes.forEach(ep => {
-              if (!dayMap[ep.air_date]) { dayMap[ep.air_date] = []; days.push(ep.air_date); }
-              dayMap[ep.air_date].push(ep);
-            });
-            list.innerHTML = days.map(d2 => {
-              const eps = dayMap[d2];
-              return '<div class="sonarr-day">' +
-                '<div class="sonarr-day-label">' + esc(eps[0].day_label) + '</div>' +
-                eps.map(ep => {
-                  const epNum = 'S' + String(ep.season).padStart(2, '0') + 'E' + String(ep.episode).padStart(2, '0');
-                  const badge = ep.downloaded
-                    ? '<span class="sonarr-badge downloaded">Downloaded</span>'
-                    : '<span class="sonarr-badge upcoming">Upcoming</span>';
-                  return '<div class="sonarr-episode">' +
-                    '<div class="sonarr-left">' +
-                      '<span class="sonarr-show">' + esc(ep.show) + '</span>' +
-                      '<span class="sonarr-ep-title">' + esc(ep.title) + '</span>' +
-                    '</div>' +
-                    '<div class="sonarr-right"><span class="sonarr-ep-num">' + epNum + '</span>' + badge + '</div>' +
-                    '</div>';
-                }).join('') +
-                '</div>';
-            }).join('');
-          }
-        }
-      }
-    } else {
-      sonarrCard.style.display = 'none';
-    }
+    if (showCard('sonarr', d.sonarr))           renderSonarr(d.sonarr);
+    if (showCard('plex', d.plex))               renderPlex(d.plex);
+    if (showCard('unifi', d.unifi))             renderUnifi(d.unifi);
+    if (showCard('cabinet', d.cabinet))         renderCabinet(d.cabinet);
+    if (showCard('minecraft', d.minecraft))     renderMinecraft(d.minecraft);
+    if (showCard('sabnzbd', d.sabnzbd))         renderSabnzbd(d.sabnzbd);
+    if (showCard('qbittorrent', d.qbittorrent)) renderQb(d.qbittorrent);
+    if (!document.querySelector('#card-spotify input[type=range]:active')) renderSpotify(d.spotify);
+    setHTML($('nothing-on'), document.querySelector('.content > .card:not([style*="none"])')
+      ? '' : 'Every module is switched off. <a href="#/settings">Open settings</a>');
 
-    // Plex
-    const plexCard = $('card-plex');
-    if (d.plex) {
-      plexCard.style.display = '';
-      const plex = d.plex;
-      $('plex-count').textContent = plex.stream_count === 1 ? '1 stream' : plex.stream_count + ' streams';
-      const streamList = $('plex-streams');
-      if (!plex.available) {
-        const msg = plex.error ? 'plex unavailable: ' + esc(plex.error) : 'plex unavailable';
-        streamList.innerHTML = '<div class="empty">' + msg + '</div>';
-      } else if (!plex.sessions.length) {
-        streamList.innerHTML = '<div class="empty">no active streams</div>';
-      } else {
-        streamList.innerHTML = plex.sessions.map(s => {
-          const heading = s.show ? esc(s.show) + ' — ' + esc(s.title) : esc(s.title);
-          const pausedBadge = s.state === 'paused' ? ' <span class="plex-paused">(paused)</span>' : '';
-          const streamBadge = s.transcoding
-            ? '<span class="plex-transcode">transcoding</span>'
-            : '<span class="plex-direct">direct play</span>';
-          return '<div class="plex-session">' +
-            '<div class="plex-title">' + heading + pausedBadge + '</div>' +
-            '<div class="plex-meta"><span>' + esc(s.user) + ' · ' + esc(s.player) + '</span>' + streamBadge + '</div>' +
-            '<div class="bar"><div class="bar-fill" style="width:' + s.progress_pct + '%"></div></div>' +
-            '</div>';
-        }).join('');
-      }
-    } else {
-      plexCard.style.display = 'none';
-    }
+    _loaded = true;
+    syncNav();
+  }
 
-    // UniFi
-    const unifiCard = $('card-unifi');
-    if (d.unifi) {
-      unifiCard.style.display = '';
-      const uf = d.unifi;
-      if (!uf.available) {
-        $('unifi-meta').textContent    = uf.error || 'unavailable';
-        $('unifi-clients').textContent = '—';
-        $('unifi-aps').textContent     = '—';
-        $('unifi-wan-row').style.display = 'none';
-      } else {
-        const hasWan = uf.wan_status != null;
-        if (hasWan) {
-          const wanDot = uf.wan_status === 'ok' ? '●' : '○';
-          $('unifi-meta').textContent      = wanDot + ' WAN';
-          $('unifi-down').textContent      = fmtRate(uf.wan_down_bps);
-          $('unifi-up').textContent        = fmtRate(uf.wan_up_bps);
-          $('unifi-wan-row').style.display = '';
-        } else {
-          $('unifi-meta').textContent      = 'online';
-          $('unifi-wan-row').style.display = 'none';
-        }
-        $('unifi-clients').textContent = uf.clients;
-        $('unifi-aps').textContent     = uf.ap_online + ' / ' + uf.ap_total;
-      }
-    } else {
-      unifiCard.style.display = 'none';
-    }
-
-    // Cabinet temperature
-    const cabCard = $('card-cabinet');
-    if (d.cabinet) {
-      cabCard.style.display = '';
-      const cab = d.cabinet;
-      if (!cab.available) {
-        $('cabinet-meta').textContent    = cab.error || 'unavailable';
-        $('cabinet-temp').textContent    = '—';
-        $('cabinet-humidity').textContent = '—';
-      } else {
-        $('cabinet-meta').textContent    = cab.stale ? 'last reading' : '';
-        $('cabinet-temp').textContent    = cab.temperature_c.toFixed(1) + '°C';
-        $('cabinet-humidity').textContent = cab.humidity.toFixed(0) + '%';
-      }
-    } else {
-      cabCard.style.display = 'none';
-    }
-
-    // Minecraft
-    const mcCard = $('card-minecraft');
-    if (d.minecraft) {
-      mcCard.style.display = '';
-      const mc = d.minecraft;
-      const fav = $('mc-favicon');
-      const mods = $('mc-mods');
-      if (!mc.online) {
-        $('mc-dot').className = 'dot dot-off';
-        $('mc-count').textContent = 'offline';
-        $('mc-version').textContent = '—';
-        $('mc-latency').textContent = '';
-        $('mc-secure').style.display = 'none';
-        $('mc-motd').textContent = mc.error || 'server unreachable';
-        $('mc-players').innerHTML = '';
-        fav.style.display = 'none';
-        fav.removeAttribute('src');
-        mods.style.display = 'none';
-        mods.innerHTML = '';
-      } else {
-        $('mc-dot').className = 'dot dot-on';
-        $('mc-count').textContent = mc.players_online + ' / ' + mc.players_max + ' online';
-        const versionParts = [mc.version || 'unknown'];
-        if (mc.protocol) versionParts.push('proto ' + mc.protocol);
-        $('mc-version').textContent = versionParts.join(' · ');
-        $('mc-latency').textContent = mc.latency_ms != null ? mc.latency_ms + ' ms' : '';
-        $('mc-secure').style.display = mc.enforces_secure_chat ? '' : 'none';
-        const gmEl = $('mc-gamemode');
-        if (mc.gamemode) {
-          gmEl.textContent = mc.hardcore ? mc.gamemode + ' hc' : mc.gamemode;
-          gmEl.className = 'mc-gamemode mc-gm-' + (mc.gamemode || '').toLowerCase() +
-            (mc.hardcore ? ' mc-gm-hardcore' : '');
-          gmEl.style.display = '';
-        } else {
-          gmEl.style.display = 'none';
-        }
-        // MOTD: render multi-line if the server returned newlines.
-        const motdEl = $('mc-motd');
-        const motd = mc.motd || mc.version || '';
-        motdEl.innerHTML = motd
-          ? motd.split('\n').map(l => '<div>' + esc(l) + '</div>').join('')
-          : '';
-        if (mc.favicon) {
-          fav.src = mc.favicon;
-          fav.style.display = '';
-        } else {
-          fav.style.display = 'none';
-          fav.removeAttribute('src');
-        }
-        const chips = mc.players.map(p => '<span class="mc-player">' + esc(p) + '</span>');
-        if (mc.hidden_players > 0) {
-          chips.push('<span class="mc-player mc-player-hidden">+' + mc.hidden_players + ' hidden</span>');
-        }
-        if (chips.length) {
-          $('mc-players').innerHTML = chips.join('');
-        } else {
-          $('mc-players').innerHTML = '<span class="empty">no players online</span>';
-        }
-        if (mc.mod_count > 0) {
-          const sample = (mc.mods || []).slice(0, 6).map(esc).join(', ');
-          const more = mc.mod_count > (mc.mods || []).length ? ', …' : '';
-          mods.innerHTML = '<span class="mc-mods-label">' + mc.mod_count + ' mod' +
-            (mc.mod_count === 1 ? '' : 's') + ':</span> <span class="mc-mods-list">' +
-            sample + more + '</span>';
-          mods.style.display = '';
-        } else {
-          mods.style.display = 'none';
-          mods.innerHTML = '';
-        }
-      }
-    } else {
-      mcCard.style.display = 'none';
-    }
-
-    // SABnzbd
-    const sabnzbdCard = $('card-sabnzbd');
-    if (d.sabnzbd) {
-      sabnzbdCard.style.display = '';
-      const sab = d.sabnzbd;
-      if (!sab.available) {
-        $('sabnzbd-meta').textContent = sab.error ? 'unavailable: ' + sab.error : 'unavailable';
-        $('sabnzbd-speed').textContent = '—';
-        $('sabnzbd-sizeleft').textContent = '—';
-        $('sabnzbd-slots').innerHTML = '';
-      } else {
-        const statusText = sab.status + (sab.queue_count ? ' · ' + sab.queue_count + (sab.queue_count === 1 ? ' item' : ' items') : '');
-        $('sabnzbd-meta').textContent = statusText;
-        $('sabnzbd-speed').textContent = sab.speed ? sab.speed + '/s' : '0 B/s';
-        $('sabnzbd-sizeleft').textContent = sab.size_left || '0 B';
-        $('sabnzbd-slots').innerHTML = sab.slots.map(s => {
-          const pct = s.percent.toFixed(0);
-          return '<div class="dl-item">' +
-            '<div class="dl-head">' +
-              '<span class="dl-name">' + esc(s.filename) + '</span>' +
-              '<span class="dl-pct">' + pct + '%</span>' +
-            '</div>' +
-            '<div class="bar"><div class="bar-fill ' + barClass(s.percent) + '" style="width:' + pct + '%"></div></div>' +
-            '</div>';
-        }).join('');
-      }
-    } else {
-      sabnzbdCard.style.display = 'none';
-    }
-
-    // qBittorrent
-    const qbCard = $('card-qbittorrent');
-    if (d.qbittorrent) {
-      qbCard.style.display = '';
-      const qb = d.qbittorrent;
-      if (!qb.available) {
-        $('qb-meta').textContent = qb.error ? 'unavailable: ' + qb.error : 'unavailable';
-        $('qb-dl').textContent = '—';
-        $('qb-ul').textContent = '—';
-        $('qb-downloading').textContent = '—';
-        $('qb-seeding').textContent = '—';
-        $('qb-paused').textContent = '—';
-      } else {
-        $('qb-meta').textContent = qb.total + (qb.total === 1 ? ' torrent' : ' torrents');
-        $('qb-dl').textContent = fmtRate(qb.dl_speed);
-        $('qb-ul').textContent = fmtRate(qb.ul_speed);
-        $('qb-downloading').textContent = qb.downloading;
-        $('qb-seeding').textContent = qb.seeding;
-        $('qb-paused').textContent = qb.paused;
-      }
-    } else {
-      qbCard.style.display = 'none';
-    }
-
-    // Spotify
-    renderSpotify(d.spotify);
-
-    // Footer
-    $('last-update').textContent = new Date().toLocaleTimeString();
-    $('refresh-rate').textContent = (REFRESH_MS / 1000) + 's';
+  function setOnline() {
+    $('status-dot').className = 'dot dot-on';
+    $('last-update').textContent = 'Live, ' + (REFRESH_MS / 1000) + ' s';
+    document.body.classList.remove('offline');
   }
 
   function setError() {
     $('status-dot').className = 'dot dot-off';
-    $('hostname').textContent = 'connection lost';
+    $('last-update').textContent = 'connection lost';
+    document.body.classList.add('offline');
   }
 
-  async function tick() {
-    if (currentModule) return; // detail view drives its own refresh
+  async function tick(first) {
+    // The detail view drives its own refresh, but the first load always needs the
+    // full payload so the navigation knows which modules are configured.
+    if (currentModule && first !== true) return;
     try {
       const r = await fetch('/api/stats', { cache: 'no-store' });
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      render(await r.json());
+      const data = await r.json();
+      setOnline();
+      render(data);
     } catch (e) {
       console.error(e);
       setError();
@@ -1223,8 +1165,11 @@
     network:     { title: 'Network',       endpoint: '/api/network',        render: renderNetworkDetail },
     storage:     { title: 'Storage',       endpoint: '/api/storage',        render: renderStorageDetail },
     spotify:     { title: 'Spotify',       endpoint: '/api/spotify/detail', render: renderSpotifyDetail },
+    settings:    { title: 'Settings',      endpoint: '/api/settings',       render: renderSettings },
     weather:     { title: 'Weather',       endpoint: () => _weatherCoords ? `/api/weather/detail?lat=${encodeURIComponent(_weatherCoords.lat)}&lon=${encodeURIComponent(_weatherCoords.lon)}` : null, render: renderWeatherDetail },
   };
+
+  const MODULE_ORDER = Object.keys(MODULES);
 
   let currentModule = null;
 
@@ -1233,25 +1178,44 @@
     return m && MODULES[m[1]] ? m[1] : null;
   }
 
-  async function renderDetail() {
+  let _detailData = null;
+
+  // Redraw the open detail view from the last payload (used when history lands).
+  function repaintDetail() {
     const mod = MODULES[currentModule];
+    if (mod && _detailData) mod.render(_detailData);
+  }
+
+  const setDetail = (html) => setHTML($('detail-body'), html);
+
+  async function renderDetail() {
+    const name = currentModule;
+    const mod = MODULES[name];
     if (!mod) return;
-    $('detail-title').textContent = mod.title;
+    // Do not rebuild a slider out from under the user's finger.
+    if (document.querySelector('#detail input[type=range]:active')) return;
     const savedScroll = window.scrollY;
     try {
       const url = typeof mod.endpoint === 'function' ? mod.endpoint() : mod.endpoint;
       if (!url) {
-        $('detail-body').innerHTML = '<div class="empty">Location not available yet</div>';
+        setDetail('<div class="empty">Location not available yet</div>');
         $('detail-meta').textContent = '';
         return;
       }
       const r = await fetch(url, { cache: 'no-store' });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const data = await r.json();
+      if (currentModule !== name) return; // user has moved on
+      setOnline();
+      if (name === 'temps' && (data.sensors || []).length) pushTempHistory(data.sensors);
+      if (name === 'network') pushNetHistory(data);
+      _detailData = data;
       mod.render(data);
     } catch (e) {
+      if (currentModule !== name) return;
       console.error(e);
-      $('detail-body').innerHTML = '<div class="empty">failed to load: ' + esc(e.message) + '</div>';
+      if (e instanceof TypeError) setError();
+      setDetail('<div class="empty">Failed to load: ' + esc(e.message) + '</div>');
       $('detail-meta').textContent = '';
     }
     // Restore scroll position after DOM rebuild to prevent mobile jump/glitch
@@ -1259,30 +1223,99 @@
   }
 
   function showDetail() {
-    document.querySelector('.content').style.display = 'none';
+    $('overview').style.display = 'none';
     $('detail').style.display = '';
-    // Clear stale content before animating so old sections don't flash in.
-    const body = $('detail-body');
-    body.innerHTML = '';
-    body.classList.add('entering');
-    setTimeout(() => body.classList.remove('entering'), 700);
-    renderDetail();
+    $('detail-title').textContent = MODULES[currentModule].title;
+    $('detail-meta').textContent = '';
+    _detailData = null;
+    _charts.clear();
+    setDetail('');
     window.scrollTo(0, 0);
+    return renderDetail();
   }
+
+  let _overviewScroll = 0;
 
   function showDashboard() {
     $('detail').style.display = 'none';
-    document.querySelector('.content').style.display = '';
-    tick();
+    $('overview').style.display = '';
+    window.scrollTo(0, _overviewScroll);
+    redrawAll();
+    return tick();
   }
 
   function applyRoute() {
     const mod = parseHash();
     if (mod === currentModule) return;
+    if (!currentModule) _overviewScroll = window.scrollY;
     // Reset transient per-module UI state when changing modules.
     qbSelected = new Set();
     currentModule = mod;
-    if (mod) showDetail(); else showDashboard();
+    const done = mod ? showDetail() : showDashboard();
+    syncNav();
+    return done;
+  }
+
+  // Grow the tapped card into its detail view where the browser supports it.
+  function navigate() {
+    const next = parseHash();
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (next === currentModule) return;
+    if (!document.startViewTransition || reduced) { applyRoute(); return; }
+    const from = currentModule ? $('detail') : $('card-' + next);
+    const to   = next ? $('detail') : $('card-' + currentModule);
+    if (!from || !to) { applyRoute(); return; } // settings has no card to grow from
+    from.style.viewTransitionName = 'tile';
+    const vt = document.startViewTransition(async () => {
+      from.style.viewTransitionName = '';
+      const done = applyRoute();
+      to.style.viewTransitionName = 'tile';
+      await Promise.race([done, new Promise(r => setTimeout(r, 250))]);
+    });
+    const clear = () => { to.style.viewTransitionName = ''; };
+    vt.finished.then(clear, clear);
+  }
+
+  // ── Navigation: module rail (desktop) and section dock (mobile) ──────────────
+
+  const GROUPS = [
+    ['all', 'All'], ['server', 'Server'], ['media', 'Media'], ['downloads', 'Downloads'], ['home', 'Home'],
+  ];
+  let _group = 'all';
+  let _loaded = false; // true once the first stats payload has been drawn
+
+  function setGroup(group) {
+    _group = GROUPS.some(g => g[0] === group) ? group : 'all';
+    try { localStorage.setItem('bd-group', _group); } catch (_) {}
+    document.querySelector('.content').dataset.group = _group;
+    _overviewScroll = 0;
+    syncNav();
+    if (currentModule) location.hash = '#/';
+    else { window.scrollTo(0, 0); redrawAll(); }
+  }
+
+  // Only modules that are configured on the server appear in the navigation.
+  function syncNav() {
+    const live = [...document.querySelectorAll('.content > .card')].filter(c => c.style.display !== 'none');
+    const has = new Set(live.map(c => c.dataset.group));
+    if (_loaded && _group !== 'all' && !has.has(_group)) {
+      _group = 'all';
+      document.querySelector('.content').dataset.group = 'all';
+    }
+    const groups = GROUPS.filter(g => g[0] === 'all' || has.has(g[0]));
+    const tab = ([id, label]) => '<button id="dock-' + id + '" data-goto="' + id + '" aria-pressed="' +
+      (!currentModule && _group === id) + '">' + icon(id) + '<span>' + label + '</span></button>';
+    $('settings-btn').toggleAttribute('aria-current', currentModule === 'settings');
+    setHTML($('dock'), groups.map(tab).join(''));
+    setHTML($('rail'),
+      '<a href="#/" class="rail-item"' + (currentModule ? '' : ' aria-current="page"') + '>' + icon('all', 'card-logo line') + 'Overview</a>' +
+      groups.slice(1).map(([id, label]) => '<h2>' + label + '</h2>' +
+        [...document.querySelectorAll('[data-module][data-group="' + id + '"]')]
+          .filter(c => c.style.display !== 'none')
+          .sort((a, b) => MODULE_ORDER.indexOf(a.dataset.module) - MODULE_ORDER.indexOf(b.dataset.module))
+          .map(c => '<a href="#/' + c.dataset.module + '" class="rail-item"' +
+            (currentModule === c.dataset.module ? ' aria-current="page"' : '') + '>' +
+            c.querySelector('.card-logo').outerHTML + MODULES[c.dataset.module].title + '</a>').join('')).join(''));
   }
 
   function fmtEta(secs) {
@@ -1312,7 +1345,7 @@
 
   function gamemodeLabel(mc) {
     const g = (mc.gamemode || '').toLowerCase();
-    if (!g) return '—';
+    if (!g) return '--';
     const label = g.charAt(0).toUpperCase() + g.slice(1);
     return mc.hardcore ? label + ' (hardcore)' : label;
   }
@@ -1328,8 +1361,8 @@
   function renderMinecraftDetail(mc) {
     if (!mc.online) {
       $('detail-meta').textContent = 'offline';
-      $('detail-body').innerHTML = '<div class="detail-section"><div class="empty">' +
-        esc(mc.error || 'server unreachable') + '</div></div>';
+      setDetail('<div class="detail-section"><div class="empty">' +
+        esc(mc.error || 'server unreachable') + '</div></div>');
       return;
     }
     $('detail-meta').textContent = mc.players_online + ' / ' + mc.players_max + ' online';
@@ -1337,10 +1370,10 @@
     const favHtml = mc.favicon ? '<img class="mc-favicon" src="' + mc.favicon + '" alt="">' : '';
     const stats =
       statItem('Gamemode', esc(gamemodeLabel(mc)), gamemodeClass(mc)) +
-      statItem('Difficulty', esc(mc.difficulty || '—')) +
-      statItem('Version', esc(mc.version || '—')) +
-      statItem('Protocol', mc.protocol != null ? mc.protocol : '—') +
-      statItem('Latency', mc.latency_ms != null ? mc.latency_ms + ' ms' : '—') +
+      statItem('Difficulty', esc(mc.difficulty || '--')) +
+      statItem('Version', esc(mc.version || '--')) +
+      statItem('Protocol', mc.protocol != null ? mc.protocol : '--') +
+      statItem('Latency', mc.latency_ms != null ? mc.latency_ms + ' ms' : '--') +
       statItem('Players', mc.players_online + ' / ' + mc.players_max, 'accent') +
       statItem('Mods', mc.mod_count || 0) +
       statItem('PvP', mc.pvp ? 'yes' : 'no', mc.pvp ? 'warn' : '');
@@ -1397,7 +1430,7 @@
     } else if (!diag.readable) {
       diagHtml = '<div class="mc-diag warn">' +
         '<strong>MC_DATA_DIR exists but is not readable.</strong> ' +
-        'The dashboard runs as UID 1001 — make sure the directory is world-readable.' +
+        'The dashboard runs as UID 1001, so make sure the directory is world-readable.' +
         '</div>';
     } else if (!diag.has_mods_dir && !diag.has_ops_json && !diag.has_properties) {
       diagHtml = '<div class="mc-diag warn">' +
@@ -1411,15 +1444,13 @@
       (rcon ? '' : ' <span class="mc-rcon-hint">(set MC_RCON_PASSWORD to enable op/deop)</span>') +
       '</h3>';
 
-    // Player count history graph (short-term, from dashboard payload)
-    const countHistory = mc.player_count_history || [];
-    // History is [[epoch, count], ...]; extract counts for the short-term chart
-    const recentCounts = countHistory.map(r => Array.isArray(r) ? r[1] : r);
-    const graphSection = recentCounts.length >= 2
-      ? '<div class="detail-section"><h3>Player count (recent 2h)</h3>' +
-          '<canvas id="mc-count-canvas" style="width:100%;height:140px;display:block;margin-bottom:6px"></canvas>' +
-        '</div>'
-      : '';
+    // Player count: recent samples from the payload plus 14 days from the server
+    const recent = (mc.player_count_history || []).filter(Array.isArray);
+    const hist = getHistory('/api/history/minecraft', repaintDetail);
+    const longRun = (hist && hist.count_history) || [];
+    const graphSection =
+      (recent.length > 1 ? chartSection('Players, recent', 'mc-count-canvas') : '') +
+      (longRun.length > 1 ? chartSection('Players, 14 days', 'mc-hist-canvas') : '');
 
     // Leaderboard
     const leaderboard = mc.player_leaderboard || [];
@@ -1436,10 +1467,10 @@
     const lbSection = '<div class="detail-section"><h3>Leaderboard · time online</h3>' +
       (lbRows
         ? '<div class="mc-leaderboard">' + lbRows + '</div>'
-        : '<div class="empty">no players tracked yet — accumulates while the server is running</div>') +
+        : '<div class="empty">no players tracked yet, accumulates while the server is running</div>') +
       '</div>';
 
-    $('detail-body').innerHTML =
+    const rebuilt = setDetail(
       '<div class="detail-section">' +
         '<div class="mc-detail-banner">' + favHtml +
           '<div><div class="mc-detail-name">' + esc(mc.version || 'Minecraft Server') + '</div>' +
@@ -1459,37 +1490,16 @@
       '<div class="detail-section"><h3>Mods (' + (mc.mod_count || 0) + ')' +
         (mc.mod_source && mc.mod_source !== 'none'
           ? ' <span class="mc-rcon-hint">via ' + esc(mc.mod_source) + '</span>'
-          : ' <span class="mc-rcon-hint">no source — SLP did not advertise mods and MC_DATA_DIR/mods is empty or missing</span>') +
+          : ' <span class="mc-rcon-hint">no source: SLP did not advertise mods and MC_DATA_DIR/mods is empty or missing</span>') +
         '</h3>' +
-        (mc.mod_count > 0 ? '<div class="mods-grid">' + mods + '</div>' : '<div class="empty">no mods detected</div>') +
-      '</div>';
+        (mc.mod_count > 0 ? '<div class="mods-grid">' + mods + '</div>' : '<div class="empty">No mods detected</div>') +
+      '</div>');
 
-    if (recentCounts.length >= 2) {
-      mountCanvas('mc-count-canvas', (c) => drawMcGraph(c, recentCounts, mc.players_max));
-    }
+    const players = (points) => ({ series: [{ label: 'Players', color: '--s3', points }], fmt: v => v.toFixed(0), zero: true, whole: true });
+    mountChart('mc-count-canvas', players(recent));
+    mountChart('mc-hist-canvas', players(longRun));
 
-    // Append 14-day history chart asynchronously
-    fetch('/api/history/minecraft').then(r => r.ok ? r.json() : null).then(hist => {
-      if (!hist || !hist.count_history || hist.count_history.length < 2) return;
-      const section = document.createElement('div');
-      section.className = 'detail-section';
-      section.innerHTML = '<h3>14-day player count</h3>' +
-        '<canvas id="mc-hist-canvas" style="width:100%;height:140px;display:block;margin-bottom:6px"></canvas>';
-      const detailBody = $('detail-body');
-      // Insert before the leaderboard (4th section: banner, diag?, stats, graph, lb)
-      const graphEl = $('mc-count-canvas');
-      const graphSection2 = graphEl ? graphEl.closest('.detail-section') : null;
-      if (graphSection2) {
-        graphSection2.after(section);
-      } else {
-        // Insert before leaderboard section
-        const sections = detailBody.querySelectorAll('.detail-section');
-        const lb = sections[sections.length - 4]; // leaderboard is 4th from end
-        if (lb) lb.before(section); else detailBody.appendChild(section);
-      }
-      mountCanvas('mc-hist-canvas', c => drawHistChart(c, hist.count_history, '#4caf50', v => v.toFixed(0)));
-    }).catch(() => {});
-
+    if (!rebuilt) return;
     wireMcOpButtons();
   }
 
@@ -1537,14 +1547,14 @@
   function renderQbDetail(qb) {
     if (!qb.available) {
       $('detail-meta').textContent = 'unavailable';
-      $('detail-body').innerHTML = '<div class="detail-section"><div class="empty">' +
-        esc(qb.error || 'qbittorrent unavailable') + '</div></div>';
+      setDetail('<div class="detail-section"><div class="empty">' +
+        esc(qb.error || 'qbittorrent unavailable') + '</div></div>');
       return;
     }
     $('detail-meta').textContent = qb.total + (qb.total === 1 ? ' torrent' : ' torrents');
     const stats =
       statItem('Down', fmtRate(qb.dl_speed), 'accent') +
-      statItem('Up', fmtRate(qb.ul_speed), 'ok') +
+      statItem('Up', fmtRate(qb.ul_speed), 'up') +
       statItem('Downloading', qb.downloading) +
       statItem('Seeding', qb.seeding) +
       statItem('Paused', qb.paused) +
@@ -1589,12 +1599,13 @@
         '<span class="qb-selected-count" id="qb-selected-count"></span>' +
       '</div>';
 
-    $('detail-body').innerHTML =
+    const rebuilt = setDetail(
       '<div class="detail-section"><div class="detail-stats">' + stats + '</div></div>' +
       '<div class="detail-section"><h3>Torrents</h3>' + actionsBar +
-        '<div class="tor-list">' + torrents + '</div></div>';
+        '<div class="tor-list">' + torrents + '</div></div>');
 
     updateQbSelectedCount();
+    if (!rebuilt) return;
     wireQbActions();
   }
 
@@ -1671,8 +1682,8 @@
   function renderSabDetail(sab) {
     if (!sab.available) {
       $('detail-meta').textContent = 'unavailable';
-      $('detail-body').innerHTML = '<div class="detail-section"><div class="empty">' +
-        esc(sab.error || 'sabnzbd unavailable') + '</div></div>';
+      setDetail('<div class="detail-section"><div class="empty">' +
+        esc(sab.error || 'sabnzbd unavailable') + '</div></div>');
       return;
     }
     $('detail-meta').textContent = sab.status + ' · ' + sab.queue_count + (sab.queue_count === 1 ? ' item' : ' items');
@@ -1680,10 +1691,10 @@
       statItem('Status', esc(sab.status), sab.paused ? 'warn' : 'ok') +
       statItem('Speed', (sab.speed || '0') + '/s', 'accent') +
       statItem('Size left', esc(sab.size_left || '0 B')) +
-      statItem('Time left', esc(sab.time_left || '—')) +
+      statItem('Time left', esc(sab.time_left || '--')) +
       statItem('Queue', sab.queue_count) +
-      statItem('Disk free (incomplete)', esc(sab.diskspace1 || '—') + ' GB') +
-      statItem('Disk free (complete)', esc(sab.diskspace2 || '—') + ' GB');
+      statItem('Disk free (incomplete)', esc(sab.diskspace1 || '--') + ' GB') +
+      statItem('Disk free (complete)', esc(sab.diskspace2 || '--') + ' GB');
 
     const slots = (sab.slots || []).map(s => {
       const pct = s.percent.toFixed(0);
@@ -1692,22 +1703,21 @@
         '<div class="slot-meta">' +
           '<span>' + esc(s.status) + (s.category ? ' · ' + esc(s.category) : '') + '</span>' +
           '<span>' + esc(s.size_left || '') + ' / ' + esc(s.size || '') + '</span>' +
-          '<span>ETA ' + esc(s.time_left || '—') + '</span>' +
+          '<span>ETA ' + esc(s.time_left || '--') + '</span>' +
         '</div>' +
         '<div class="bar"><div class="bar-fill ' + barClass(s.percent) + '" style="width:' + pct + '%"></div></div>' +
       '</div>';
     }).join('') || '<div class="empty">queue empty</div>';
 
-    $('detail-body').innerHTML =
-      '<div class="detail-section"><div class="detail-stats">' + stats + '</div></div>' +
-      '<div class="detail-section"><h3>Queue</h3><div class="slot-list">' + slots + '</div></div>';
+    setDetail('<div class="detail-section"><div class="detail-stats">' + stats + '</div></div>' +
+      '<div class="detail-section"><h3>Queue</h3><div class="slot-list">' + slots + '</div></div>');
   }
 
   function renderSonarrDetail(sonarr) {
     if (!sonarr.available) {
       $('detail-meta').textContent = 'unavailable';
-      $('detail-body').innerHTML = '<div class="detail-section"><div class="empty">' +
-        esc(sonarr.error || 'sonarr unavailable') + '</div></div>';
+      setDetail('<div class="detail-section"><div class="empty">' +
+        esc(sonarr.error || 'sonarr unavailable') + '</div></div>');
       return;
     }
     const eps = sonarr.episodes || [];
@@ -1752,14 +1762,14 @@
         return '<div class="detail-section"><h3>' + esc(dayMap[d][0].day_label) + '</h3>' + items + '</div>';
       }).join('');
     }
-    $('detail-body').innerHTML = body;
+    setDetail(body);
   }
 
   function renderPlexDetail(plex) {
     if (!plex.available) {
       $('detail-meta').textContent = 'unavailable';
-      $('detail-body').innerHTML = '<div class="detail-section"><div class="empty">' +
-        esc(plex.error || 'plex unavailable') + '</div></div>';
+      setDetail('<div class="detail-section"><div class="empty">' +
+        esc(plex.error || 'plex unavailable') + '</div></div>');
       return;
     }
     const sessions = plex.sessions || [];
@@ -1808,7 +1818,7 @@
       }).join('');
       body += '<div class="detail-section"><h3>Sessions</h3>' + items + '</div>';
     }
-    $('detail-body').innerHTML = body;
+    setDetail(body);
   }
 
   // ── System drilldown renderers ───────────────────────────────────────────────
@@ -1820,42 +1830,29 @@
 
     const statsHtml =
       statItem('CPU', (cpu.percent || 0).toFixed(0) + '%', barClass(cpu.percent || 0)) +
-      statItem('Frequency', cpu.freq_mhz ? (cpu.freq_mhz / 1000).toFixed(2) + ' GHz' : '—') +
-      statItem('Cores', (cpu.cores || '—') + ' / ' + (cpu.threads || '—') + 't') +
+      statItem('Frequency', cpu.freq_mhz ? (cpu.freq_mhz / 1000).toFixed(2) + ' GHz' : '--') +
+      statItem('Cores', (cpu.cores || '--') + ' / ' + (cpu.threads || '--') + 't') +
       statItem('Load avg', (cpu.load_1m || 0).toFixed(2) + ' · ' + (cpu.load_5m || 0).toFixed(2) + ' · ' + (cpu.load_15m || 0).toFixed(2)) +
       statItem('Memory', fmtBytes(mem.used) + ' / ' + fmtBytes(mem.total), barClass(mem.percent || 0)) +
       statItem('Available', fmtBytes(mem.available)) +
       (mem.swap_total > 0 ? statItem('Swap', fmtBytes(mem.swap_used) + ' / ' + fmtBytes(mem.swap_total) + ' (' + (mem.swap_percent || 0).toFixed(0) + '%)') : '');
 
-    $('detail-body').innerHTML =
-      '<div class="detail-section"><div class="detail-stats">' + statsHtml + '</div></div>';
-
-    // Fetch 14-day history and append charts
-    fetch('/api/history/system').then(r => r.ok ? r.json() : null).then(hist => {
-      if (!hist) return;
-      const db = $('detail-body');
-      if (hist.cpu && hist.cpu.length >= 2) {
-        const s = document.createElement('div');
-        s.className = 'detail-section';
-        s.innerHTML = '<h3>14-day CPU trend</h3><canvas id="cpu-hist-canvas" style="width:100%;height:140px;display:block"></canvas>';
-        db.appendChild(s);
-        mountCanvas('cpu-hist-canvas', c => drawHistChart(c, hist.cpu, '#e22828', v => v.toFixed(0) + '%'));
-      }
-      if (hist.mem && hist.mem.length >= 2) {
-        const s = document.createElement('div');
-        s.className = 'detail-section';
-        s.innerHTML = '<h3>14-day memory trend</h3><canvas id="mem-hist-canvas" style="width:100%;height:140px;display:block"></canvas>';
-        db.appendChild(s);
-        mountCanvas('mem-hist-canvas', c => drawHistChart(c, hist.mem, '#2196f3', v => v.toFixed(0) + '%'));
-      }
-    }).catch(() => {});
+    const hist = getHistory('/api/history/system', repaintDetail) || {};
+    const has = (k) => hist[k] && hist[k].length > 1;
+    setDetail(
+      '<div class="detail-section"><div class="detail-stats">' + statsHtml + '</div></div>' +
+      (has('cpu') ? chartSection('CPU, 14 days', 'cpu-hist-canvas') : '') +
+      (has('mem') ? chartSection('Memory, 14 days', 'mem-hist-canvas') : ''));
+    const pct = v => v.toFixed(0) + '%';
+    if (has('cpu')) mountChart('cpu-hist-canvas', { series: [{ label: 'CPU', color: '--s4', points: hist.cpu }], fmt: pct, zero: true });
+    if (has('mem')) mountChart('mem-hist-canvas', { series: [{ label: 'Memory', color: '--s1', points: hist.mem }], fmt: pct, zero: true, max: 100 });
   }
 
   function renderUnifiDetail(data) {
     if (!data.available) {
       $('detail-meta').textContent = 'unavailable';
-      $('detail-body').innerHTML = '<div class="detail-section"><div class="empty">' +
-        esc(data.error || 'UniFi unavailable') + '</div></div>';
+      setDetail('<div class="detail-section"><div class="empty">' +
+        esc(data.error || 'UniFi unavailable') + '</div></div>');
       return;
     }
 
@@ -1871,7 +1868,7 @@
         statItem('WAN', data.wan_status === 'ok' ? 'connected' : 'error', wanCls) +
         (data.wan_ip ? statItem('WAN IP', data.wan_ip) : '') +
         statItem('↓ Down', fmtRate(data.wan_down_bps), 'accent') +
-        statItem('↑ Up',   fmtRate(data.wan_up_bps),   'ok') +
+        statItem('↑ Up',   fmtRate(data.wan_up_bps),   'up') +
         statsHtml;
     }
 
@@ -1882,7 +1879,7 @@
       body += '<div class="detail-section"><h3>Clients (' + clients.length + ')</h3>' +
         '<div class="iface-list">' +
         clients.map(c => {
-          const type = c.type === 'wireless' ? '📶' : '🔌';
+          const type = icon(c.type === 'wireless' ? 'wifi' : 'wired');
           const rssi = c.rssi != null ? ' · ' + c.rssi + ' dBm' : '';
           const hasRates = (c.dl_bps || 0) > 0 || (c.ul_bps || 0) > 0;
           const rateStr = hasRates
@@ -1890,7 +1887,7 @@
             : fmtBytes(c.dl_bytes || 0) + ' ↓ · ' + fmtBytes(c.ul_bytes || 0) + ' ↑';
           return '<div class="iface-item">' +
             '<div class="iface-head">' +
-              '<span class="iface-name">' + type + ' ' + esc(c.hostname || c.ip || '—') + '</span>' +
+              '<span class="iface-name">' + type + ' ' + esc(c.hostname || c.ip || '--') + '</span>' +
               '<span class="iface-rates">' + rateStr + '</span>' +
             '</div>' +
             (c.ip ? '<div class="iface-totals">' + esc(c.ip) + rssi + '</div>' : '') +
@@ -1915,11 +1912,11 @@
           if (d.snmp) {
             const s = d.snmp;
             if (s.uptime) {
-              html += '<div class="iface-totals" style="color:var(--dim)">uptime ' + fmtUptime(s.uptime) + (s.sysname ? ' · ' + esc(s.sysname) : '') + '</div>';
+              html += '<div class="iface-totals" style="color:var(--ink-2)">uptime ' + fmtUptime(s.uptime) + (s.sysname ? ' · ' + esc(s.sysname) : '') + '</div>';
             }
             const ifaces = (s.interfaces || []).filter(i => i.up || i.in_bytes > 0 || i.out_bytes > 0);
             if (ifaces.length) {
-              html += '<div class="iface-list" style="margin-top:4px;border-top:1px solid var(--border)">' +
+              html += '<div class="iface-list" style="margin-top:4px;border-top:1px solid var(--line)">' +
                 ifaces.map(iface => {
                   const portDot = iface.up ? 'dot dot-on' : 'dot dot-off';
                   const speed = iface.speed_bps >= 1e9 ? (iface.speed_bps / 1e9).toFixed(0) + 'G'
@@ -1950,50 +1947,36 @@
         '</div></div>';
     }
 
-    $('detail-body').innerHTML = body;
+    setDetail(body);
   }
 
   function renderCabinetDetail(data) {
     if (!data.available) {
       $('detail-meta').textContent = 'unavailable';
-      $('detail-body').innerHTML = '<div class="detail-section"><div class="empty">' +
-        esc(data.error || 'sensor unavailable') + '</div></div>';
+      setDetail('<div class="detail-section"><div class="empty">' +
+        esc(data.error || 'sensor unavailable') + '</div></div>');
       return;
     }
 
     const stale = data.stale ? ' (last reading)' : '';
     $('detail-meta').textContent = data.temperature_c.toFixed(1) + '°C · ' + data.humidity.toFixed(0) + '%' + stale;
 
-    $('detail-body').innerHTML =
+    const hist = getHistory('/api/history/cabinet', repaintDetail) || {};
+    const has = (k) => hist[k] && hist[k].length > 1;
+    setDetail(
       '<div class="detail-section"><div class="detail-stats">' +
         statItem('Temperature', data.temperature_c.toFixed(1) + '°C') +
         statItem('Humidity',    data.humidity.toFixed(1) + '%') +
-      '</div></div>';
-
-    fetch('/api/history/cabinet').then(r => r.json()).then(hist => {
-      if (!hist) return;
-      const db = $('detail-body');
-      if (hist.temp && hist.temp.length > 1) {
-        const s = document.createElement('div');
-        s.className = 'detail-section';
-        s.innerHTML = '<h3>Temperature — 24 h</h3><canvas id="cab-temp-canvas" style="width:100%;height:80px"></canvas>';
-        db.appendChild(s);
-        mountCanvas('cab-temp-canvas', c => drawHistChart(c, hist.temp, '#e22828', v => v.toFixed(1) + '°C'));
-      }
-      if (hist.humidity && hist.humidity.length > 1) {
-        const s = document.createElement('div');
-        s.className = 'detail-section';
-        s.innerHTML = '<h3>Humidity — 24 h</h3><canvas id="cab-hum-canvas" style="width:100%;height:80px"></canvas>';
-        db.appendChild(s);
-        mountCanvas('cab-hum-canvas', c => drawHistChart(c, hist.humidity, '#2196f3', v => v.toFixed(0) + '%'));
-      }
-    }).catch(() => {});
+      '</div></div>' +
+      (has('temp') ? chartSection('Temperature, 24 hours', 'cab-temp-canvas') : '') +
+      (has('humidity') ? chartSection('Humidity, 24 hours', 'cab-hum-canvas') : ''));
+    if (has('temp')) mountChart('cab-temp-canvas', { series: [{ label: 'Temperature', color: '--s2', points: hist.temp }], fmt: v => v.toFixed(1) + '°' });
+    if (has('humidity')) mountChart('cab-hum-canvas', { series: [{ label: 'Humidity', color: '--s1', points: hist.humidity }], fmt: v => v.toFixed(0) + '%' });
   }
 
   function renderTempsDetail(data) {
     const sensors = data.sensors || [];
     const fans    = data.fans    || [];
-    if (sensors.length > 0) pushTempHistory(sensors);
 
     const fanLabel = fans.length ? ' · ' + fans.length + (fans.length === 1 ? ' fan' : ' fans') : '';
     $('detail-meta').textContent = sensors.length + (sensors.length === 1 ? ' sensor' : ' sensors') + fanLabel;
@@ -2002,7 +1985,7 @@
 
     if (sensors.length === 0) {
       body = '<div class="detail-section"><div class="empty">no sensors detected (mount /sys in container)</div></div>';
-      $('detail-body').innerHTML = body;
+      setDetail(body);
       return;
     }
 
@@ -2015,26 +1998,21 @@
       statItem('Fans', fans.length);
     body += '<div class="detail-section"><div class="detail-stats">' + statsHtml + '</div></div>';
 
-    // Trend graph
-    body += '<div class="detail-section"><h3>60-second trend</h3>' +
-      '<canvas id="temp-detail-canvas" style="width:100%;height:180px;display:block;margin-bottom:10px"></canvas>' +
-      '<div class="temp-legend">' +
-      sensors.map((s, si) => {
-        const color = TEMP_COLORS[si % TEMP_COLORS.length];
-        const cls = tempClass(s.current, s.high, s.critical);
-        return '<div class="temp-legend-item">' +
-          '<span class="temp-legend-dot" style="background:' + color + '"></span>' +
-          '<span class="temp-legend-label">' + esc(s.label) + '</span>' +
-          '<span class="temp-legend-value ' + cls + '">' + s.current.toFixed(1) + '°C</span>' +
-          '</div>';
-      }).join('') +
-      '</div></div>';
+    // Live trend. The palette holds 8 colours, so further sensors are list only.
+    const charted = sensors.slice(0, SERIES_VARS.length);
+    const hist = getHistory('/api/history/system', repaintDetail);
+    const longRun = (hist && hist.temp) || [];
+    if (tempHistory.length > 1) {
+      body += chartSection('Live', 'temp-detail-canvas', legendHtml(charted.map((s, i) =>
+        [s.label, SERIES_VARS[i], s.current.toFixed(1) + '°C', tempClass(s.current, s.high, s.critical)])), true);
+    }
+    if (longRun.length > 1) body += chartSection('14 days', 'temp-hist-canvas');
 
     // Full sensor list
     body += '<div class="detail-section"><h3>Sensors (' + sensors.length + ')</h3>' +
       '<div class="sensor-detail-list">' +
       sensors.map((s, si) => {
-        const color = TEMP_COLORS[si % TEMP_COLORS.length];
+        const color = SERIES_VARS[si] ? 'var(' + SERIES_VARS[si] + ')' : 'var(--ink-3)';
         const cls = tempClass(s.current, s.high, s.critical);
         const limits = [
           s.high     ? 'high ' + s.high + '°C'     : '',
@@ -2063,46 +2041,35 @@
         '</div></div>';
     }
 
-    $('detail-body').innerHTML = body;
-    mountCanvas('temp-detail-canvas', (c) => drawTempGraph(c, sensors));
-
-    // Append 14-day history chart asynchronously
-    fetch('/api/history/system').then(r => r.ok ? r.json() : null).then(hist => {
-      if (!hist || !hist.temp || hist.temp.length < 2) return;
-      const section = document.createElement('div');
-      section.className = 'detail-section';
-      section.innerHTML = '<h3>14-day temperature trend</h3>' +
-        '<canvas id="temp-hist-canvas" style="width:100%;height:160px;display:block"></canvas>';
-      const detailBody = $('detail-body');
-      const sections = detailBody.querySelectorAll('.detail-section');
-      // Insert after the 60-second trend section
-      if (sections[1]) sections[1].after(section); else detailBody.appendChild(section);
-      mountCanvas('temp-hist-canvas', c => drawHistChart(c, hist.temp, '#e22828', v => v.toFixed(0) + '°'));
-    }).catch(() => {});
+    setDetail(body);
+    const deg = v => v.toFixed(0) + '°';
+    if (tempHistory.length > 1) {
+      mountChart('temp-detail-canvas', {
+        series: charted.map((s, i) => ({ label: s.label, color: SERIES_VARS[i], points: tempHistory.map(f => [f[0], f[1][s.label]]) })),
+        fmt: deg,
+      });
+    }
+    if (longRun.length > 1) mountChart('temp-hist-canvas', { series: [{ label: 'Temperature', color: '--s2', points: longRun }], fmt: deg });
   }
 
   function renderNetworkDetail(data) {
     const ifaces = data.interfaces || [];
-    pushNetHistory(data);
-
     $('detail-meta').textContent = ifaces.length + (ifaces.length === 1 ? ' interface' : ' interfaces');
 
     const statsHtml =
       statItem('↓ Down', fmtRate(data.rate_recv_bps), 'accent') +
-      statItem('↑ Up',   fmtRate(data.rate_sent_bps), 'ok') +
+      statItem('↑ Up',   fmtRate(data.rate_sent_bps), 'up') +
       statItem('Interfaces', ifaces.length) +
       (data.total_bytes_recv ? statItem('Total received', fmtBytes(data.total_bytes_recv)) : '') +
       (data.total_bytes_sent ? statItem('Total sent',     fmtBytes(data.total_bytes_sent)) : '');
 
     let body = '<div class="detail-section"><div class="detail-stats">' + statsHtml + '</div></div>';
 
-    // Trend graph
-    body += '<div class="detail-section"><h3>60-second rate trend</h3>' +
-      '<canvas id="net-detail-canvas" style="width:100%;height:160px;display:block;margin-bottom:10px"></canvas>' +
-      '<div class="net-graph-legend">' +
-      '<span class="net-legend-item"><span class="net-legend-dot" style="background:#e22828"></span>↓ Down</span>' +
-      '<span class="net-legend-item"><span class="net-legend-dot" style="background:#4caf50"></span>↑ Up</span>' +
-      '</div></div>';
+    const hist = getHistory('/api/history/system', repaintDetail) || {};
+    const longRun = hist.net_recv && hist.net_recv.length > 1;
+    const legend = legendHtml([['Down', '--down'], ['Up', '--up']]);
+    if (netHistory.length > 1) body += chartSection('Live', 'net-detail-canvas', legend, true);
+    if (longRun) body += chartSection('14 days', 'net-hist-canvas', legend);
 
     // Per-interface breakdown
     if (ifaces.length) {
@@ -2126,41 +2093,19 @@
         '</div></div>';
     }
 
-    $('detail-body').innerHTML = body;
-    mountCanvas('net-detail-canvas', drawNetGraph);
-
-    // Append 14-day history charts asynchronously
-    fetch('/api/history/system').then(r => r.ok ? r.json() : null).then(hist => {
-      if (!hist) return;
-      const hasRecv = hist.net_recv && hist.net_recv.length >= 2;
-      const hasSent = hist.net_sent && hist.net_sent.length >= 2;
-      if (!hasRecv && !hasSent) return;
-      const section = document.createElement('div');
-      section.className = 'detail-section';
-      section.innerHTML = '<h3>14-day network trend</h3>' +
-        (hasRecv ? '<canvas id="net-hist-recv-canvas" style="width:100%;height:120px;display:block;margin-bottom:6px"></canvas>' : '') +
-        (hasSent ? '<canvas id="net-hist-sent-canvas" style="width:100%;height:120px;display:block"></canvas>' : '') +
-        '<div class="net-graph-legend" style="margin-top:6px">' +
-        (hasRecv ? '<span class="net-legend-item"><span class="net-legend-dot" style="background:#e22828"></span>↓ Down</span>' : '') +
-        (hasSent ? '<span class="net-legend-item"><span class="net-legend-dot" style="background:#4caf50"></span>↑ Up</span>' : '') +
-        '</div>';
-      const detailBody = $('detail-body');
-      const sections = detailBody.querySelectorAll('.detail-section');
-      if (sections[1]) sections[1].after(section); else detailBody.appendChild(section);
-      if (hasRecv) mountCanvas('net-hist-recv-canvas', c => drawHistChart(c, hist.net_recv, '#e22828', v => fmtBytes(v) + '/s'));
-      if (hasSent) mountCanvas('net-hist-sent-canvas', c => drawHistChart(c, hist.net_sent, '#4caf50', v => fmtBytes(v) + '/s'));
-    }).catch(() => {});
+    setDetail(body);
+    const spec = (recv, sent) => ({
+      series: [{ label: 'Down', color: '--down', points: recv }, { label: 'Up', color: '--up', points: sent }],
+      fmt: fmtRate, zero: true, bytes: true,
+    });
+    if (netHistory.length > 1) mountChart('net-detail-canvas', spec(netHistory.map(f => [f[0], f[1]]), netHistory.map(f => [f[0], f[2]])));
+    if (longRun) mountChart('net-hist-canvas', spec(hist.net_recv, hist.net_sent || []));
   }
 
   function _deviceIcon(type) {
     const t = (type || '').toLowerCase();
-    if (t === 'smartphone')  return '📱';
-    if (t === 'computer')    return '💻';
-    if (t === 'speaker')     return '🔊';
-    if (t === 'tv')          return '📺';
-    if (t === 'automobile')  return '🚗';
-    if (t === 'gameconsole') return '🎮';
-    return '🎵';
+    return icon({ smartphone: 'phone', tablet: 'phone', computer: 'computer', speaker: 'speaker', tv: 'tv',
+      automobile: 'car', gameconsole: 'game' }[t] || 'music');
   }
 
   function _timeAgo(iso) {
@@ -2177,11 +2122,10 @@
 
     if (!pb.authorized) {
       $('detail-meta').textContent = 'not authorised';
-      $('detail-body').innerHTML =
-        '<div class="detail-section"><div class="spotify-auth">' +
+      setDetail('<div class="detail-section"><div class="spotify-auth">' +
           '<p>Authorise Brainless-Dash to read and control Spotify playback.</p>' +
           '<a href="/api/spotify/auth" class="spotify-auth-btn">Connect Spotify</a>' +
-        '</div></div>';
+        '</div></div>');
       return;
     }
 
@@ -2216,7 +2160,7 @@
 
       if (data.recent_scope_missing) {
         idleBody += '<div class="detail-section"><h3>Recently Played</h3>' +
-          '<div class="sp-scope-hint">Re-authorise Spotify to see history — the app needs the <code>user-read-recently-played</code> scope. ' +
+          '<div class="sp-scope-hint">Re-authorise Spotify to see history: the app needs the <code>user-read-recently-played</code> scope. ' +
             '<a href="/api/spotify/auth">Re-authorise</a></div></div>';
       } else if (idleRecent.length) {
         idleBody += '<div class="detail-section"><h3>Recently Played</h3><div class="sp-track-list">' +
@@ -2237,7 +2181,7 @@
         '</div></div>';
       }
 
-      $('detail-body').innerHTML = idleBody;
+      if (!setDetail(idleBody)) return;
 
       // Wire device transfer buttons
       document.querySelectorAll('.sp-device-item[data-device-id]').forEach(el => {
@@ -2259,8 +2203,6 @@
     _spDurationMs = pb.duration_ms || 0;
     _spPlaying    = pb.is_playing;
     _startSpProgressTimer();
-
-    const pct = _spDurationMs > 0 ? Math.min(100, (_spProgressMs / _spDurationMs) * 100) : 0;
 
     const artHtml = pb.art_url
       ? '<img class="sp-detail-art" src="' + esc(pb.art_url) + '" alt="">'
@@ -2290,14 +2232,14 @@
         '<div class="sp-detail-now-playing">' +
           artHtml +
           '<div class="sp-detail-info">' +
-            '<div class="sp-detail-track">' + esc(pb.track || '—') + '</div>' +
-            '<div class="sp-detail-artist">' + esc(pb.artist || '—') + '</div>' +
+            '<div class="sp-detail-track">' + esc(pb.track || '--') + '</div>' +
+            '<div class="sp-detail-artist">' + esc(pb.artist || '--') + '</div>' +
             (pb.album ? '<div class="sp-detail-album">' + esc(pb.album) + '</div>' : '') +
             ctxHtml +
             '<div class="sp-detail-progress">' +
-              '<span id="sp-det-pos" class="spotify-time">' + fmtMs(pb.progress_ms) + '</span>' +
+              '<span id="sp-det-pos" class="spotify-time">' + '</span>' +
               '<div class="bar sp-prog-bar" id="sp-seek-bar" style="cursor:pointer">' +
-                '<div class="bar-fill spotify-prog-fill" id="sp-det-bar" style="width:' + pct.toFixed(1) + '%"></div>' +
+                '<div class="bar-fill spotify-prog-fill" id="sp-det-bar"></div>' +
               '</div>' +
               '<span class="spotify-time">' + fmtMs(pb.duration_ms) + '</span>' +
             '</div>' +
@@ -2383,7 +2325,7 @@
     if (data.recent_scope_missing) {
       recentHtml =
         '<div class="detail-section"><h3>Recently Played</h3>' +
-          '<div class="sp-scope-hint">Re-authorise Spotify to see history — the app needs the <code>user-read-recently-played</code> scope. ' +
+          '<div class="sp-scope-hint">Re-authorise Spotify to see history: the app needs the <code>user-read-recently-played</code> scope. ' +
             '<a href="/api/spotify/auth">Re-authorise</a>' +
           '</div>' +
         '</div>';
@@ -2411,7 +2353,9 @@
         '</div>';
     }
 
-    $('detail-body').innerHTML = nowPlayingHtml + queueHtml + devicesHtml + recentHtml;
+    const rebuilt = setDetail(nowPlayingHtml + queueHtml + devicesHtml + recentHtml);
+    _paintSpProgress();
+    if (!rebuilt) return;
 
     // Wire controls
     $('sp-det-shuffle').addEventListener('click', () => _spotifyControl('shuffle', { state: !pb.shuffle }));
@@ -2500,7 +2444,143 @@
         '</div>';
     }
 
-    $('detail-body').innerHTML = body;
+    setDetail(body);
+  }
+
+  // ── Settings ─────────────────────────────────────────────────────────────────
+
+  const _openSettings = new Set(); // modules whose fields are expanded
+
+  function settingsField(mod, f) {
+    const id = 'set-' + f.key;
+    const val = f.value == null ? '' : f.value;
+    const attrs = ' id="' + id + '" name="' + f.key + '" data-initial="' + esc(val) + '" aria-describedby="' + id + '-note"';
+    let input;
+    if (f.type === 'choice') {
+      input = '<select' + attrs + '>' + f.options.map(([v, label]) =>
+        '<option value="' + esc(v) + '"' + (v === val ? ' selected' : '') + '>' + esc(label) + '</option>').join('') + '</select>';
+    } else {
+      const numeric = f.type === 'port' || f.type === 'number';
+      input = '<input' + attrs + ' type="' + (f.type === 'secret' ? 'password' : 'text') + '" value="' + esc(val) + '"' +
+        ' autocomplete="' + (f.type === 'secret' ? 'new-password' : 'off') + '" autocapitalize="none" spellcheck="false"' +
+        (numeric ? ' inputmode="numeric"' : f.type === 'url' ? ' inputmode="url"' : '') +
+        ' placeholder="' + esc(f.type === 'secret' ? (f.set ? 'Saved. Leave empty to keep it' : 'Not set') : f.hint || '') + '">';
+    }
+    const actions =
+      (f.type === 'secret' && f.set ? '<button type="button" class="link" data-act="clear" data-key="' + f.key + '">Remove</button>' : '') +
+      (f.saved && f.container ? '<button type="button" class="link" data-act="inherit" data-key="' + f.key + '">Use container value</button>' : '');
+    const note = [f.help ? esc(f.help) : '', !f.saved && f.container ? 'Set by the container template.' : '',
+      f.saved && f.container ? 'Overrides the container template.' : ''].filter(Boolean).join(' ');
+    return '<div class="field"><label for="' + id + '">' + esc(f.label) + '</label>' + input +
+      '<p class="note" id="' + id + '-note">' + note + '</p>' + (actions ? '<div class="field-acts">' + actions + '</div>' : '') + '</div>';
+  }
+
+  function settingsStatus(m) {
+    return '<span class="set-status ' + (m.id === 'general' ? '' : m.status.state) + '">' + esc(m.id === 'general' ? 'How often the page updates' : m.status.text) + '</span>';
+  }
+
+  function settingsBlock(m) {
+    const logo = m.id === 'general' ? icon('gear', 'card-logo line') : document.querySelector('#card-' + m.id + ' .card-logo').outerHTML;
+    const open = m.fields.length > 0 && _openSettings.has(m.id);
+    const title = logo + '<span><b>' + esc(m.title) + '</b><span id="status-' + m.id + '">' + settingsStatus(m) + '</span></span>';
+    return '<div class="set-head">' +
+        (m.fields.length
+          ? '<button type="button" class="set-open" id="open-' + m.id + '" data-act="open" aria-expanded="' + open + '">' + title + icon('chevron', 'ico chev') + '</button>'
+          : '<div class="set-open">' + title + '</div>') +
+        (m.id === 'general' ? '' : '<button type="button" class="switch" id="switch-' + m.id + '" data-act="toggle" role="switch" aria-checked="' + m.enabled +
+          '" aria-label="' + esc(m.title) + '"><i></i></button>') +
+      '</div>' +
+      '<p class="set-error" role="alert"></p>' +
+      (open ? '<form novalidate>' + m.fields.map(f => settingsField(m, f)).join('') +
+        '<div class="set-save"><button type="submit" class="save">Save</button><span class="saved" role="status"></span></div></form>' : '');
+  }
+
+  function renderSettings(data) {
+    data.modules.forEach(m => { _settings[m.id] = m; });
+    $('detail-meta').textContent = data.modules.filter(m => m.id !== 'general' && m.enabled).length + ' of ' + (data.modules.length - 1) + ' modules on';
+    if (!$('settings')) {
+      const ids = (group) => MODULE_ORDER.filter(id => id !== 'settings' && $('card-' + id).dataset.group === group);
+      const section = (label, list) => '<h2>' + label + '</h2><div class="set-list">' + list.map(id =>
+        '<section class="set" data-set="' + id + '">' + settingsBlock(_settings[id]) + '</section>').join('') + '</div>';
+      setDetail('<div id="settings">' +
+        GROUPS.slice(1).map(([id, label]) => section(label, ids(id))).join('') + section('Dashboard', ['general']) + '</div>');
+      return;
+    }
+    // Polls only refresh the status lines, so nothing typed is ever lost.
+    data.modules.forEach(m => setHTML($('status-' + m.id), settingsStatus(m)));
+  }
+
+  let _settings = {};
+
+  function redrawSetting(id) {
+    const el = document.querySelector('[data-set="' + id + '"]');
+    const focus = document.activeElement && document.activeElement.id;
+    el.innerHTML = settingsBlock(_settings[id]);
+    if (focus && $(focus)) $(focus).focus({ preventScroll: true });
+    return el;
+  }
+
+  async function saveSetting(id, payload) {
+    const el = document.querySelector('[data-set="' + id + '"]');
+    const fail = (msg, field) => {
+      el.querySelector('.set-error').textContent = msg;
+      const input = field && $('set-' + field);
+      if (input) { input.setAttribute('aria-invalid', 'true'); input.focus(); }
+      return false;
+    };
+    el.querySelector('.set-error').textContent = '';
+    el.querySelectorAll('[aria-invalid]').forEach(i => i.removeAttribute('aria-invalid'));
+    el.setAttribute('aria-busy', 'true');
+    try {
+      const r = await fetch('/api/settings/' + id, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      });
+      const data = await r.json();
+      if (!r.ok) return fail(data.error || 'Could not save', data.field);
+      renderSettings(data);
+      if (id === 'general') {
+        REFRESH_MS = Number(_settings.general.fields[0].value) || REFRESH_MS;
+        _restartTimer();
+      }
+      if (id === 'weather') $('card-weather').style.display = 'none'; // fetched again in the new units
+      tick(true); // cards and navigation follow the change straight away
+      return true;
+    } catch (e) {
+      return fail('Could not reach the dashboard. Nothing was saved.');
+    } finally {
+      el.removeAttribute('aria-busy');
+    }
+  }
+
+  function wireSettings() {
+    $('detail-body').addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-act]');
+      const box = e.target.closest('[data-set]');
+      if (!btn || !box) return;
+      const id = box.dataset.set, key = btn.dataset.key;
+      if (btn.dataset.act === 'open') {
+        if (!_openSettings.delete(id)) _openSettings.add(id);
+        redrawSetting(id);
+      } else if (btn.dataset.act === 'toggle') {
+        const enabled = btn.getAttribute('aria-checked') !== 'true';
+        btn.setAttribute('aria-checked', enabled); // move at once, put back on failure
+        if (!await saveSetting(id, { enabled })) { btn.setAttribute('aria-checked', !enabled); return; }
+        // Turning on a module that still needs details opens its form.
+        if (enabled && _settings[id].status.state === 'setup' && _settings[id].fields.length) { _openSettings.add(id); redrawSetting(id); }
+      } else if (await saveSetting(id, { values: { [key]: btn.dataset.act === 'clear' ? '' : null } })) {
+        redrawSetting(id);
+      }
+    });
+    $('detail-body').addEventListener('submit', async (e) => {
+      const box = e.target.closest('[data-set]');
+      if (!box) return;
+      e.preventDefault();
+      const values = {};
+      box.querySelectorAll('input, select').forEach(i => { if (i.value !== i.dataset.initial) values[i.name] = i.value; });
+      const id = box.dataset.set;
+      if (!Object.keys(values).length) { box.querySelector('.saved').textContent = 'Nothing to save'; return; }
+      if (await saveSetting(id, { values })) redrawSetting(id).querySelector('.saved').textContent = 'Saved';
+    });
   }
 
   function attachModuleClicks() {
@@ -2520,12 +2600,24 @@
     });
   }
 
+  function _restartTimer() {
+    clearInterval(_refreshTimer);
+    _refreshTimer = setInterval(() => { if (currentModule) renderDetail(); else tick(); }, REFRESH_MS);
+  }
+
   async function init() {
     _applyCardOrder();
     attachModuleClicks();
-    window.addEventListener('hashchange', () => {
-      applyRoute();
-      if (currentModule) renderDetail();
+    wireSettings();
+    try { _group = localStorage.getItem('bd-group') || 'all'; } catch (_) {}
+    document.querySelector('.content').dataset.group = _group;
+    $('layout-lock-btn').innerHTML = icon('lock');
+    window.addEventListener('hashchange', navigate);
+    window.addEventListener('resize', redrawAll);
+    if (document.fonts) document.fonts.ready.then(redrawAll);
+    $('dock').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-goto]');
+      if (btn) setGroup(btn.dataset.goto);
     });
     $('layout-lock-btn').addEventListener('click', () => {
       if (_layoutUnlocked) _setLayoutLocked(); else _setLayoutUnlocked();
@@ -2538,12 +2630,8 @@
       }
     } catch (e) { /* use default */ }
     applyRoute();
-    tick();
-    _startWeatherPolling();
-    _refreshTimer = setInterval(() => {
-      if (currentModule) renderDetail();
-      else tick();
-    }, REFRESH_MS);
+    tick(true);
+    _restartTimer();
   }
 
   init();

@@ -11,12 +11,10 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from . import settings
+
 log = logging.getLogger(__name__)
 
-_CLIENT_ID     = os.environ.get("SPOTIFY_CLIENT_ID", "")
-_CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET", "")
-# Empty string means "derive from the request host at auth time"
-_REDIRECT_URI  = os.environ.get("SPOTIFY_REDIRECT_URI", "")
 _TOKEN_FILE = Path(os.environ.get("SPOTIFY_TOKEN_FILE", "/tmp/spotify_token.json"))
 
 _SCOPES       = "user-read-playback-state user-modify-playback-state user-read-recently-played"
@@ -43,6 +41,20 @@ _DETAIL_POLL_SEC = 30
 # ── OAuth CSRF state ────────────────────────────────────────────────────────────
 _oauth_state         = ""
 _effective_redirect  = ""   # set when auth URL is generated; reused in exchange_code
+
+
+def _configure() -> None:
+    global _CLIENT_ID, _CLIENT_SECRET, _REDIRECT_URI, _access_token, _refresh_token, _token_expiry
+    previous = globals().get("_CLIENT_ID")
+    _CLIENT_ID     = settings.get("SPOTIFY_CLIENT_ID")
+    _CLIENT_SECRET = settings.get("SPOTIFY_CLIENT_SECRET")
+    # Empty string means "derive from the request host at auth time"
+    _REDIRECT_URI  = settings.get("SPOTIFY_REDIRECT_URI")
+    if previous and previous != _CLIENT_ID:
+        # Tokens belong to the app that issued them.
+        with _tok_lock:
+            _access_token, _refresh_token, _token_expiry = "", "", 0.0
+        _save_tokens()
 
 
 def _client_b64() -> str:
@@ -384,23 +396,31 @@ def _fetch_playback() -> dict:
     return {"configured": True, "authorized": True, "active": False}
 
 
-def _poll_worker() -> None:
+def _poll() -> None:
     global _poll_result
-    while True:
-        try:
-            result = _fetch_playback()
-            with _poll_lock:
-                _poll_result = result
-        except Exception as exc:
-            # Keep the previous result rather than clobbering it with idle
-            log.warning("Spotify poll error: %s", exc)
-        time.sleep(_POLL_SEC)
+    # On an exception the poller logs it and the previous result is kept
+    result = _fetch_playback()
+    with _poll_lock:
+        _poll_result = result
+
+
+def _reset() -> None:
+    global _poll_result, _last_active
+    _last_active = None
+    with _poll_lock:
+        _poll_result = None
+
+
+def peek_playback():
+    """Latest polled state without triggering a request, or None."""
+    with _poll_lock:
+        return _poll_result
 
 
 def get_playback():
     """Return current playback state dict, or None if Spotify is not configured."""
     global _poll_result
-    if not _CLIENT_ID:
+    if not settings.active("spotify"):
         return None
     with _poll_lock:
         if _poll_result is not None:
@@ -486,24 +506,25 @@ def _fetch_detail() -> dict:
     }
 
 
-def _detail_worker() -> None:
+def _detail_poll() -> None:
     global _detail_result
-    while True:
-        try:
-            with _tok_lock:
-                has_token = bool(_refresh_token) or bool(_access_token)
-            if has_token:
-                result = _fetch_detail()
-                with _detail_lock:
-                    _detail_result = result
-        except Exception as exc:
-            log.warning("Spotify detail poll error: %s", exc)
-        time.sleep(_DETAIL_POLL_SEC)
+    with _tok_lock:
+        has_token = bool(_refresh_token) or bool(_access_token)
+    if has_token:
+        result = _fetch_detail()
+        with _detail_lock:
+            _detail_result = result
+
+
+def _detail_reset() -> None:
+    global _detail_result
+    with _detail_lock:
+        _detail_result = None
 
 
 def get_detail() -> dict | None:
     """Return combined playback + detail data, or None if Spotify is not configured."""
-    if not _CLIENT_ID:
+    if not settings.active("spotify"):
         return None
     pb = get_playback()
     with _detail_lock:
@@ -520,6 +541,8 @@ def get_detail() -> dict | None:
 
 def spotify_action(action: str, **kwargs) -> dict:
     """Perform a Spotify playback action. Returns {"ok": bool, "error": str|None}."""
+    if not settings.active("spotify"):
+        return {"ok": False, "error": "spotify not configured"}
     token = _valid_token()
     if not token:
         return {"ok": False, "error": "not authorised"}
@@ -573,7 +596,7 @@ def spotify_action(action: str, **kwargs) -> dict:
 
 # ── Startup ─────────────────────────────────────────────────────────────────────
 
-if _CLIENT_ID:
-    _load_tokens()
-    threading.Thread(target=_poll_worker, daemon=True, name="spotify-poller").start()
-    threading.Thread(target=_detail_worker, daemon=True, name="spotify-detail-poller").start()
+settings.on_change(_configure)
+_load_tokens()
+poller = settings.Poller("spotify", _poll, _reset, _POLL_SEC)
+_detail_poller = settings.Poller("spotify", _detail_poll, _detail_reset, _DETAIL_POLL_SEC)

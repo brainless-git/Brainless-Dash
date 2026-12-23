@@ -18,45 +18,49 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from . import history as _hist
+from . import settings
 
 log = logging.getLogger(__name__)
 
 # ── Runtime config ─────────────────────────────────────────────────────────────
-_PLEX_URL   = os.environ.get("PLEX_URL",   "http://localhost:32400").rstrip("/")
-_PLEX_TOKEN = os.environ.get("PLEX_TOKEN", "")
-_SONARR_URL     = os.environ.get("SONARR_URL",     "http://localhost:8989").rstrip("/")
-_SONARR_API_KEY = os.environ.get("SONARR_API_KEY", "")
-_SABNZBD_URL     = os.environ.get("SABNZBD_URL",     "http://localhost:8080").rstrip("/")
-_SABNZBD_API_KEY = os.environ.get("SABNZBD_API_KEY", "")
-_QB_URL      = os.environ.get("QB_URL",      "http://localhost:8080").rstrip("/")
-_QB_USERNAME = os.environ.get("QB_USERNAME", "admin")
-_QB_PASSWORD = os.environ.get("QB_PASSWORD", "")
-_QB_API_KEY  = os.environ.get("QB_API_KEY",  "")
 _ACME_DOMAIN         = os.environ.get("ACME_DOMAIN",         "")
 _ACME_CHALLENGE_PORT = os.environ.get("ACME_CHALLENGE_PORT", "8180")
 _ACME_CERTDIR        = "/data/certs"
 
-_MC_HOST          = os.environ.get("MC_HOST",          "")
-_MC_PORT          = int(os.environ.get("MC_PORT",          "25565"))
-_MC_DATA_DIR      = os.environ.get("MC_DATA_DIR",          "")
-_MC_RCON_PORT     = int(os.environ.get("MC_RCON_PORT",     "25575"))
-_MC_RCON_PASSWORD = os.environ.get("MC_RCON_PASSWORD",     "")
-
-_WEATHER_UNITS = os.environ.get("WEATHER_UNITS", "metric")  # metric | imperial
-
-
 
 def _check_service_url(name, url):
-    """Warn at startup if a service URL has an unexpected scheme."""
+    """Warn if a service URL has an unexpected scheme."""
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         log.warning("%s has an unexpected URL (expected http or https): %s", name, url)
 
 
-if _PLEX_TOKEN:                 _check_service_url("PLEX_URL",    _PLEX_URL)
-if _SONARR_API_KEY:             _check_service_url("SONARR_URL",  _SONARR_URL)
-if _SABNZBD_API_KEY:            _check_service_url("SABNZBD_URL", _SABNZBD_URL)
-if _QB_API_KEY or _QB_PASSWORD: _check_service_url("QB_URL",      _QB_URL)
+def _configure():
+    """Copy the current settings into module globals. Runs at startup and on every change."""
+    global _PLEX_URL, _PLEX_TOKEN, _SONARR_URL, _SONARR_API_KEY, _SABNZBD_URL, _SABNZBD_API_KEY
+    global _QB_URL, _QB_USERNAME, _QB_PASSWORD, _QB_API_KEY
+    global _MC_HOST, _MC_PORT, _MC_DATA_DIR, _MC_RCON_PORT, _MC_RCON_PASSWORD, _WEATHER_UNITS
+    get = settings.get
+    _PLEX_URL, _PLEX_TOKEN = get("PLEX_URL"), get("PLEX_TOKEN")
+    _SONARR_URL, _SONARR_API_KEY = get("SONARR_URL"), get("SONARR_API_KEY")
+    _SABNZBD_URL, _SABNZBD_API_KEY = get("SABNZBD_URL"), get("SABNZBD_API_KEY")
+    _QB_URL, _QB_API_KEY = get("QB_URL"), get("QB_API_KEY")
+    _QB_USERNAME, _QB_PASSWORD = get("QB_USERNAME"), get("QB_PASSWORD")
+    _MC_HOST, _MC_PORT = get("MC_HOST"), settings.get_int("MC_PORT")
+    _MC_DATA_DIR = get("MC_DATA_DIR")
+    _MC_RCON_PORT, _MC_RCON_PASSWORD = settings.get_int("MC_RCON_PORT"), get("MC_RCON_PASSWORD")
+    units, _WEATHER_UNITS = globals().get("_WEATHER_UNITS"), get("WEATHER_UNITS")  # metric | imperial
+    if units is not None and units != _WEATHER_UNITS:
+        with _weather_lock:
+            _weather_cache.clear()
+            _weather_detail_cache.clear()
+    for module, key, url in (("plex", "PLEX_URL", _PLEX_URL), ("sonarr", "SONARR_URL", _SONARR_URL),
+                             ("sabnzbd", "SABNZBD_URL", _SABNZBD_URL), ("qbittorrent", "QB_URL", _QB_URL)):
+        if settings.active(module):
+            _check_service_url(key, url)
+
+
+settings.on_change(_configure)
 
 # ── Values that never change: computed once at startup ─────────────────────────
 try:
@@ -307,6 +311,8 @@ def get_network():
 
 # ── Plex (background-polled, non-blocking) ─────────────────────────────────────
 
+_pollers: dict = {}  # module → settings.Poller
+
 _plex_lock   = threading.Lock()
 _plex_result = None
 
@@ -354,24 +360,27 @@ def _fetch_plex():
     return {"available": True, "stream_count": len(sessions), "sessions": sessions}
 
 
-def _plex_worker():
+def _plex_poll():
     global _plex_result
-    while True:
-        result = _fetch_plex()
-        with _plex_lock:
-            _plex_result = result
-        time.sleep(15)
+    result = _fetch_plex()
+    with _plex_lock:
+        _plex_result = result
+
+
+def _plex_reset():
+    global _plex_result
+    with _plex_lock:
+        _plex_result = None
 
 
 def get_plex_sessions():
-    if not _PLEX_TOKEN:
+    if not settings.active("plex"):
         return None
     with _plex_lock:
         return _plex_result
 
 
-if _PLEX_TOKEN:
-    threading.Thread(target=_plex_worker, daemon=True, name="plex-poller").start()
+_pollers["plex"] = settings.Poller("plex", _plex_poll, _plex_reset, 15)
 
 
 # ── Sonarr (background-polled, non-blocking) ───────────────────────────────────
@@ -430,24 +439,27 @@ def _fetch_sonarr():
     return {"available": True, "episodes": episodes}
 
 
-def _sonarr_worker():
+def _sonarr_poll():
     global _sonarr_result
-    while True:
-        result = _fetch_sonarr()
-        with _sonarr_lock:
-            _sonarr_result = result
-        time.sleep(300)
+    result = _fetch_sonarr()
+    with _sonarr_lock:
+        _sonarr_result = result
+
+
+def _sonarr_reset():
+    global _sonarr_result
+    with _sonarr_lock:
+        _sonarr_result = None
 
 
 def get_sonarr_calendar():
-    if not _SONARR_API_KEY:
+    if not settings.active("sonarr"):
         return None
     with _sonarr_lock:
         return _sonarr_result
 
 
-if _SONARR_API_KEY:
-    threading.Thread(target=_sonarr_worker, daemon=True, name="sonarr-poller").start()
+_pollers["sonarr"] = settings.Poller("sonarr", _sonarr_poll, _sonarr_reset, 300)
 
 
 # ── SABnzbd (background-polled, non-blocking) ─────────────────────────────────
@@ -500,24 +512,27 @@ def _fetch_sabnzbd():
     }
 
 
-def _sabnzbd_worker():
+def _sabnzbd_poll():
     global _sabnzbd_result
-    while True:
-        result = _fetch_sabnzbd()
-        with _sabnzbd_lock:
-            _sabnzbd_result = result
-        time.sleep(10)
+    result = _fetch_sabnzbd()
+    with _sabnzbd_lock:
+        _sabnzbd_result = result
+
+
+def _sabnzbd_reset():
+    global _sabnzbd_result
+    with _sabnzbd_lock:
+        _sabnzbd_result = None
 
 
 def get_sabnzbd():
-    if not _SABNZBD_API_KEY:
+    if not settings.active("sabnzbd"):
         return None
     with _sabnzbd_lock:
         return _sabnzbd_result
 
 
-if _SABNZBD_API_KEY:
-    threading.Thread(target=_sabnzbd_worker, daemon=True, name="sabnzbd-poller").start()
+_pollers["sabnzbd"] = settings.Poller("sabnzbd", _sabnzbd_poll, _sabnzbd_reset, 10)
 
 
 # ── qBittorrent (background-polled, non-blocking) ──────────────────────────────
@@ -644,7 +659,7 @@ def qb_action(action, hashes):
     hashes may be the string "all" or an iterable of hash strings. Returns
     {"ok": bool, "error": str|None}.
     """
-    if not _QB_API_KEY and not _QB_PASSWORD:
+    if not settings.active("qbittorrent"):
         return {"ok": False, "error": "qbittorrent not configured"}
     path = _QB_ACTIONS.get(action)
     if not path:
@@ -694,24 +709,28 @@ def qb_action(action, hashes):
     return {"ok": True, "error": None}
 
 
-def _qb_worker():
+def _qbittorrent_poll():
     global _qb_result
-    while True:
-        result = _fetch_qbittorrent()
-        with _qb_lock:
-            _qb_result = result
-        time.sleep(10)
+    result = _fetch_qbittorrent()
+    with _qb_lock:
+        _qb_result = result
+
+
+def _qbittorrent_reset():
+    global _qb_result, _qb_sid
+    with _qb_lock:
+        _qb_result = None
+    _qb_sid = ""
 
 
 def get_qbittorrent():
-    if not _QB_API_KEY and not _QB_PASSWORD:
+    if not settings.active("qbittorrent"):
         return None
     with _qb_lock:
         return _qb_result
 
 
-if _QB_API_KEY or _QB_PASSWORD:
-    threading.Thread(target=_qb_worker, daemon=True, name="qb-poller").start()
+_pollers["qbittorrent"] = settings.Poller("qbittorrent", _qbittorrent_poll, _qbittorrent_reset, 10)
 
 
 # ── Minecraft server status ────────────────────────────────────────────────────
@@ -917,8 +936,8 @@ def _rcon_recv(sock):
 
 def mc_rcon(command):
     """Run a single RCON command. Returns {"ok": bool, "response": str, "error": str|None}."""
-    if not _MC_HOST:
-        return {"ok": False, "response": "", "error": "MC_HOST not set"}
+    if not settings.active("minecraft"):
+        return {"ok": False, "response": "", "error": "minecraft not configured"}
     if not _MC_RCON_PASSWORD:
         return {"ok": False, "response": "", "error": "MC_RCON_PASSWORD not set"}
     try:
@@ -1073,55 +1092,57 @@ def _fetch_minecraft():
     }
 
 
-def _mc_worker():
+def _mc_poll():
     global _mc_result
-    while True:
-        result = _fetch_minecraft()
-        now = int(time.time())
+    result = _fetch_minecraft()
+    now = int(time.time())
 
-        if result.get("online"):
-            for name in result.get("players", []):
-                _mc_player_times[name] = _mc_player_times.get(name, 0) + _MC_POLL_INTERVAL
-            _mc_count_history.append([now, result["players_online"]])
-        else:
-            _mc_count_history.append([now, 0])
+    if result.get("online"):
+        for name in result.get("players", []):
+            _mc_player_times[name] = _mc_player_times.get(name, 0) + _MC_POLL_INTERVAL
+        _mc_count_history.append([now, result["players_online"]])
+    else:
+        _mc_count_history.append([now, 0])
 
-        if len(_mc_count_history) > _MC_HISTORY_MAX:
-            _mc_count_history.pop(0)
+    if len(_mc_count_history) > _MC_HISTORY_MAX:
+        _mc_count_history.pop(0)
 
-        # Keep leaderboard bounded — evict entries with lowest play time
-        if len(_mc_player_times) > _MC_PLAYER_TIMES_MAX:
-            top = sorted(_mc_player_times.items(), key=lambda x: x[1], reverse=True)[:_MC_PLAYER_TIMES_MAX]
-            _mc_player_times.clear()
-            _mc_player_times.update(top)
+    # Keep leaderboard bounded — evict entries with lowest play time
+    if len(_mc_player_times) > _MC_PLAYER_TIMES_MAX:
+        top = sorted(_mc_player_times.items(), key=lambda x: x[1], reverse=True)[:_MC_PLAYER_TIMES_MAX]
+        _mc_player_times.clear()
+        _mc_player_times.update(top)
 
-        leaderboard = sorted(
-            [{"name": k, "seconds": v} for k, v in _mc_player_times.items()],
-            key=lambda x: x["seconds"],
-            reverse=True,
-        )
+    leaderboard = sorted(
+        [{"name": k, "seconds": v} for k, v in _mc_player_times.items()],
+        key=lambda x: x["seconds"],
+        reverse=True,
+    )
 
-        with _mc_lock:
-            _mc_result = {
-                **(result or {}),
-                "player_count_history": list(_mc_count_history),
-                "player_leaderboard":   leaderboard,
-            }
+    with _mc_lock:
+        _mc_result = {
+            **(result or {}),
+            "player_count_history": list(_mc_count_history),
+            "player_leaderboard":   leaderboard,
+        }
 
-        _hist.save_minecraft(_mc_player_times, _mc_count_history)
+    _hist.save_minecraft(_mc_player_times, _mc_count_history)
 
-        time.sleep(_MC_POLL_INTERVAL)
+
+def _mc_reset():
+    global _mc_result
+    with _mc_lock:
+        _mc_result = None
 
 
 def get_minecraft():
-    if not _MC_HOST:
+    if not settings.active("minecraft"):
         return None
     with _mc_lock:
         return _mc_result
 
 
-if _MC_HOST:
-    threading.Thread(target=_mc_worker, daemon=True, name="mc-poller").start()
+_pollers["minecraft"] = settings.Poller("minecraft", _mc_poll, _mc_reset, _MC_POLL_INTERVAL)
 
 
 
@@ -1214,6 +1235,7 @@ def collect_all(base_url: str = ""):
         "fans":      get_fans(),
         "storage":   get_storage(),
         "network":   get_network(),
+        "modules":   settings.enabled_map(),
     }
     plex = get_plex_sessions()
     if plex is not None:
@@ -1245,12 +1267,46 @@ def collect_all(base_url: str = ""):
     return result
 
 
+def module_status(module: str) -> dict:
+    """Connection state for the settings page: {"state": str, "text": str}."""
+    from . import cabinet as _cabinet
+    from . import spotify as _spotify
+    from . import unifi as _unifi
+    if not settings.enabled(module):
+        return {"state": "off", "text": "Off"}
+    if not settings.active(module):
+        return {"state": "setup", "text": "Not set up"}
+    pollers = {**_pollers, "cabinet": _cabinet.poller, "unifi": _unifi.poller, "spotify": _spotify.poller}
+    if module not in pollers:
+        return {"state": "ok", "text": "On"}
+    if pollers[module].pending:
+        return {"state": "checking", "text": "Checking"}
+    result = {
+        "plex": get_plex_sessions, "sonarr": get_sonarr_calendar, "sabnzbd": get_sabnzbd,
+        "qbittorrent": get_qbittorrent, "minecraft": get_minecraft, "unifi": _unifi.get_unifi,
+        "cabinet": _cabinet.get_cabinet, "spotify": _spotify.peek_playback,
+    }[module]()
+    if result is None:
+        return {"state": "checking", "text": "Checking"}
+    if module == "spotify":
+        ok = result.get("authorized")
+        return {"state": "ok" if ok else "setup", "text": "Connected" if ok else "Waiting for you to sign in to Spotify"}
+    if not result.get("online" if module == "minecraft" else "available"):
+        return {"state": "error", "text": "Not reachable: " + (result.get("error") or "no response")}
+    if module == "cabinet":
+        reading = f"{result['temperature_c']:.1f}°C, {result['humidity']:.0f}% humidity"
+        if result.get("stale"):
+            return {"state": "error", "text": f"Not responding, last reading {reading}"}
+        return {"state": "ok", "text": reading}
+    return {"state": "ok", "text": "Connected"}
+
+
 def get_system_history() -> dict:
     return _hist.get_system_history()
 
 
 def get_minecraft_history():
-    if not _MC_HOST:
+    if not settings.active("minecraft"):
         return None
     with _mc_lock:
         history = list(_mc_count_history)

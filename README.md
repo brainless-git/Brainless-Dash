@@ -76,6 +76,17 @@ Open `http://<unraid-ip>:8090` from any device on the LAN.
 
 ## Environment variables
 
+### Settings page
+
+Open **Settings** (the sliders icon) to switch modules on or off and to set each module's address, keys and options, including the IP of the cabinet sensor. Changes apply straight away, without a container restart.
+
+- Settings page values override the variables below. Anything you have not changed there keeps following the container.
+- Changes are saved to `/data/config/settings.json`, so the `/data` volume must be mounted for them to survive a container update. The file holds keys and passwords in plain text and is readable only by the container user.
+- Saved keys and passwords are never sent back to the browser. Changing a module's address asks for its key again.
+- The dashboard has no login, so anyone who can open it can change these settings. Keep it on your LAN or behind a proxy that requires a sign-in.
+
+`PORT`, `LOG_LEVEL`, `TZ`, `SPOTIFY_TOKEN_FILE` and the HTTPS variables can only be set on the container.
+
 ### Core
 
 | Variable | Default | Description |
@@ -190,9 +201,9 @@ The card appears automatically once the browser grants location permission.
 | `/sys` | `/sys` | ro | Hardware temperature sensors via hwmon |
 | `/proc` | `/proc` | ro | CPU, memory, network counters, load averages |
 | `/mnt` | `/mnt` | ro | Unraid array disks, cache pools for capacity reporting |
-| `/data` | e.g. `/mnt/user/appdata/brainless-dash` | rw | Persistent app data. ACME certs are stored at `/data/certs`; the Spotify token is stored at `/data/spotify_token.json`. |
+| `/data` | e.g. `/mnt/user/appdata/brainless-dash` | rw | Persistent app data. ACME certs are stored at `/data/certs`; the Spotify token is stored at `/data/spotify_token.json`; settings page changes are stored at `/data/config/settings.json`. |
 
-The `/data` mount is optional but recommended. Without it, ACME certs and the Spotify token are lost on every container restart.
+The `/data` mount is optional but recommended. Without it, ACME certs, the Spotify token and settings page changes are lost whenever the container is recreated.
 
 ---
 

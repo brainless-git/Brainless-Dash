@@ -2,25 +2,31 @@
 import http.cookiejar
 import json
 import logging
-import os
 import ssl
 import threading
 import time
 import urllib.error
 import urllib.request
 
+from . import settings
 from . import snmp as _snmp
 
 log = logging.getLogger(__name__)
 
-_UNIFI_URL        = os.environ.get("UNIFI_URL",        "").rstrip("/")
-_UNIFI_USERNAME   = os.environ.get("UNIFI_USERNAME",   "")
-_UNIFI_PASSWORD   = os.environ.get("UNIFI_PASSWORD",   "")
-_UNIFI_SITE       = os.environ.get("UNIFI_SITE",       "default")
-_UNIFI_VERIFY_SSL = os.environ.get("UNIFI_VERIFY_SSL", "true").lower() not in ("false", "0", "no")
 
-_SNMP_COMMUNITY = os.environ.get("UNIFI_SNMP_COMMUNITY", "")
-_SNMP_PORT      = int(os.environ.get("UNIFI_SNMP_PORT", "161"))
+def _configure() -> None:
+    global _UNIFI_URL, _UNIFI_USERNAME, _UNIFI_PASSWORD, _UNIFI_SITE, _UNIFI_VERIFY_SSL
+    global _SNMP_COMMUNITY, _SNMP_PORT
+    _UNIFI_URL        = settings.get("UNIFI_URL")
+    _UNIFI_USERNAME   = settings.get("UNIFI_USERNAME")
+    _UNIFI_PASSWORD   = settings.get("UNIFI_PASSWORD")
+    _UNIFI_SITE       = settings.get("UNIFI_SITE")
+    _UNIFI_VERIFY_SSL = settings.get("UNIFI_VERIFY_SSL").lower() not in ("false", "0", "no")
+    _SNMP_COMMUNITY   = settings.get("UNIFI_SNMP_COMMUNITY")
+    _SNMP_PORT        = settings.get_int("UNIFI_SNMP_PORT")
+
+
+settings.on_change(_configure)
 
 _POLL_INTERVAL  = 30
 _SNMP_INTERVAL  = 60
@@ -221,17 +227,24 @@ def _fetch_unifi() -> dict:
     return {"available": False, "error": "could not reach API"}
 
 
-def _unifi_worker() -> None:
+def _poll() -> None:
     global _result
-    while True:
-        try:
-            result = _fetch_unifi()
-        except Exception as exc:
-            log.warning("UniFi poll error: %s", exc)
-            result = {"available": False, "error": "poll error"}
-        with _lock:
-            _result = result
-        time.sleep(_POLL_INTERVAL)
+    try:
+        result = _fetch_unifi()
+    except Exception as exc:
+        log.warning("UniFi poll error: %s", exc)
+        result = {"available": False, "error": "poll error"}
+    with _lock:
+        _result = result
+
+
+def _reset() -> None:
+    """Forget the old controller's session and data."""
+    global _result, _opener, _csrf_token, _last_login
+    _opener, _csrf_token, _last_login = None, "", 0.0
+    _jar.clear()
+    with _lock:
+        _result = None
 
 
 def _apply_rates(ip: str, data: dict) -> None:
@@ -256,37 +269,41 @@ def _apply_rates(ip: str, data: dict) -> None:
     }
 
 
-def _snmp_worker() -> None:
-    while True:
-        with _lock:
-            r = _result
-        if r and r.get("available"):
-            targets = [
-                (d["ip"], d["name"])
-                for d in r.get("device_list", [])
-                if d.get("online") and d.get("ip")
-            ]
-            new_cache: dict = {}
-            for ip, name in targets:
-                try:
-                    data = _snmp.poll_device(ip, community=_SNMP_COMMUNITY, port=_SNMP_PORT)
-                    if data:
-                        _apply_rates(ip, data)
-                        new_cache[ip] = data
-                        log.debug("SNMP %s (%s): %d interfaces", name, ip, len(data["interfaces"]))
-                    else:
-                        log.debug("SNMP %s (%s): no response", name, ip)
-                except Exception as exc:
-                    log.debug("SNMP poll %s (%s): %s", name, ip, exc)
-            with _snmp_lock:
-                _snmp_cache.clear()
-                _snmp_cache.update(new_cache)
-        time.sleep(_SNMP_INTERVAL)
+def _snmp_poll() -> None:
+    with _lock:
+        r = _result
+    if r and r.get("available"):
+        targets = [
+            (d["ip"], d["name"])
+            for d in r.get("device_list", [])
+            if d.get("online") and d.get("ip")
+        ]
+        new_cache: dict = {}
+        for ip, name in targets:
+            try:
+                data = _snmp.poll_device(ip, community=_SNMP_COMMUNITY, port=_SNMP_PORT)
+                if data:
+                    _apply_rates(ip, data)
+                    new_cache[ip] = data
+                    log.debug("SNMP %s (%s): %d interfaces", name, ip, len(data["interfaces"]))
+                else:
+                    log.debug("SNMP %s (%s): no response", name, ip)
+            except Exception as exc:
+                log.debug("SNMP poll %s (%s): %s", name, ip, exc)
+        with _snmp_lock:
+            _snmp_cache.clear()
+            _snmp_cache.update(new_cache)
+
+
+def _snmp_reset() -> None:
+    _snmp_prev.clear()
+    with _snmp_lock:
+        _snmp_cache.clear()
 
 
 def get_unifi():
     """Return latest UniFi data, or None if not configured."""
-    if not _UNIFI_URL or not _UNIFI_USERNAME:
+    if not settings.active("unifi"):
         return None
     with _lock:
         r = _result
@@ -305,7 +322,6 @@ def get_unifi():
     }
 
 
-if _UNIFI_URL and _UNIFI_USERNAME:
-    threading.Thread(target=_unifi_worker, daemon=True, name="unifi-poller").start()
-    if _SNMP_COMMUNITY:
-        threading.Thread(target=_snmp_worker, daemon=True, name="unifi-snmp").start()
+poller = settings.Poller("unifi", _poll, _reset, _POLL_INTERVAL)
+_snmp_poller = settings.Poller("unifi", _snmp_poll, _snmp_reset, _SNMP_INTERVAL,
+                               ready=lambda: bool(_SNMP_COMMUNITY))

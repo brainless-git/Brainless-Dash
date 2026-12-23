@@ -226,8 +226,8 @@ em { font-style: normal; }
 .warn { color: var(--warn); }
 .crit { color: var(--crit); }
 
-.figs { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.fig b { display: block; font-size: clamp(30px, 9vw, 40px); white-space: nowrap; }
+.figs { container-type: inline-size; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.fig b { display: block; font-size: min(40px, 11cqi); white-space: nowrap; }
 .fig b small { font-size: 0.55em; opacity: 0.65; }
 .fig span { color: var(--ink-2); font-size: 14px; }
 .figs.small .fig b { font-size: 24px; }

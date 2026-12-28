@@ -1,11 +1,12 @@
 """FastAPI application serving Unraid monitoring dashboard."""
 from pathlib import Path
+from typing import Literal
 
 from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import cabinet, settings, spotify, stats, unifi
+from . import arr, cabinet, settings, spotify, stats, unifi
 
 app = FastAPI(title="Brainless-Dash", version="1.0.0")
 
@@ -29,6 +30,12 @@ def _settings_payload():
     return settings.describe(stats.module_status)
 
 
+def _not_json(request: Request) -> bool:
+    # Browsers cannot send JSON across sites without a CORS preflight, which this
+    # app never grants. Insisting on it stops other websites making changes.
+    return request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json"
+
+
 @app.get("/api/settings")
 def read_settings():
     return _settings_payload()
@@ -36,9 +43,7 @@ def read_settings():
 
 @app.post("/api/settings/{module}")
 def write_settings(module: str, request: Request, payload: dict = Body(default={})):
-    # Browsers cannot send JSON across sites without a CORS preflight, which this
-    # app never grants. Insisting on it stops other websites changing settings.
-    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+    if _not_json(request):
         return JSONResponse({"error": "Send JSON."}, status_code=415)
     try:
         settings.update(module, payload)
@@ -92,7 +97,23 @@ def sonarr_stats():
 
 @app.get("/api/sonarr/image/{series_id}/{kind}")
 def sonarr_image(series_id: int, kind: str):
-    image = stats.get_sonarr_image(series_id, kind)
+    return _image_response(stats.get_sonarr_image(series_id, kind))
+
+
+@app.get("/api/radarr")
+def radarr_stats():
+    result = arr.get_radarr()
+    if result is None:
+        return JSONResponse({"error": "RADARR_API_KEY not configured"}, status_code=404)
+    return result
+
+
+@app.get("/api/radarr/image/{movie_id}/{kind}")
+def radarr_image(movie_id: int, kind: str):
+    return _image_response(arr.get_radarr_image(movie_id, kind))
+
+
+def _image_response(image):
     if image is None:
         return JSONResponse({"error": "no image"}, status_code=404)
     body, content_type = image
@@ -248,6 +269,38 @@ def weather_detail_stats(lat: float, lon: float):
     if not settings.enabled("weather"):
         return JSONResponse({"error": "weather is switched off"}, status_code=404)
     return stats.get_weather_detail(lat, lon)
+
+
+# ── Finding and adding titles in Sonarr and Radarr ─────────────────────────────
+
+ArrService = Literal["sonarr", "radarr"]
+
+
+@app.exception_handler(arr.ArrError)
+def arr_error(request: Request, exc: arr.ArrError):
+    return JSONResponse({"error": str(exc)}, status_code=exc.status)
+
+
+@app.get("/api/{service}/search")
+def arr_search(service: ArrService, term: str = ""):
+    return arr.search(service, term)
+
+
+@app.get("/api/{service}/options")
+def arr_options(service: ArrService):
+    return arr.options(service)
+
+
+@app.get("/api/{service}/poster/{item_id}")
+def arr_poster(service: ArrService, item_id: int):
+    return _image_response(arr.search_poster(service, item_id))
+
+
+@app.post("/api/{service}/add")
+def arr_add(service: ArrService, request: Request, payload: dict = Body(default={})):
+    if _not_json(request):
+        return JSONResponse({"error": "Send JSON."}, status_code=415)
+    return arr.add(service, payload)
 
 
 class RevalidatedStaticFiles(StaticFiles):

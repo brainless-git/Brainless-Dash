@@ -16,7 +16,7 @@
 
 ---
 
-A lightweight, mobile-first web dashboard for monitoring an Unraid server. Runs as a Docker container on the Unraid host. Core metrics are always on; optional integrations with Plex, Sonarr, SABnzbd, qBittorrent and Minecraft are enabled by setting the relevant environment variables.
+A lightweight, mobile-first web dashboard for monitoring an Unraid server. Runs as a Docker container on the Unraid host. Core metrics are always on; optional integrations with Plex, Sonarr, Radarr, SABnzbd, qBittorrent and Minecraft are enabled by setting the relevant environment variables.
 
 ## Features
 
@@ -31,7 +31,8 @@ A lightweight, mobile-first web dashboard for monitoring an Unraid server. Runs 
 
 **Optional integrations**
 - [Plex](#plex) — active streams, user, player, and progress
-- [Sonarr](#sonarr) — upcoming episodes with show posters
+- [Sonarr](#sonarr) — upcoming episodes with show posters, plus search and add for TV shows
+- [Radarr](#radarr): upcoming movie releases, plus search and add for movies
 - [SABnzbd](#sabnzbd) — active downloads, speed, and queue
 - [qBittorrent](#qbittorrent) — download/upload speeds and torrent counts
 - [Minecraft](#minecraft) — server status, favicon, MOTD, latency, version, online players, and Forge mod list
@@ -108,7 +109,14 @@ Open **Settings** (the sliders icon) to switch modules on or off and to set each
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `SONARR_URL` | `http://localhost:8989` | URL of the Sonarr instance. |
-| `SONARR_API_KEY` | (unset) | Sonarr API key. Set this to enable the upcoming episodes card. |
+| `SONARR_API_KEY` | (unset) | Sonarr API key. Set this to enable the upcoming episodes card and adding shows. |
+
+### Radarr
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `RADARR_URL` | `http://localhost:7878` | URL of the Radarr instance. |
+| `RADARR_API_KEY` | (unset) | Radarr API key. Set this to enable the upcoming releases card and adding movies. |
 
 ### SABnzbd
 
@@ -257,6 +265,31 @@ The Sonarr card shows posters for episodes airing in the next 5 days, or the nex
 ```
 SONARR_URL=http://localhost:8989   # or http://<sonarr-ip>:8989
 SONARR_API_KEY=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+```
+
+**Adding a show**
+
+Press **Add** on the Sonarr card, search for the show, then choose the quality profile, folder and which episodes to monitor. The choices come from Sonarr, so at least 1 root folder must be set up there. The dashboard remembers your last choices in that browser.
+
+The dashboard has no login, so anyone who can open it can add titles.
+
+---
+
+### Radarr
+
+The Radarr card shows monitored movies with a cinema, digital or physical release in the next 60 days, with a tick on anything downloaded. Press **Add** on the card to search for a movie and add it, the same way as for Sonarr. Movies are added with a minimum availability of Released.
+
+**Getting your Radarr API key**
+
+1. Open the Radarr web UI
+2. Go to **Settings** > **General** > **Security**
+3. Copy the value under **API Key**
+
+**Configuration**
+
+```
+RADARR_URL=http://localhost:7878   # or http://<radarr-ip>:7878
+RADARR_API_KEY=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
 ---
@@ -513,6 +546,12 @@ Edit `docker-compose.yml` to set your credentials before running.
 | `/api/plex` | GET | Plex sessions (404 if not configured) |
 | `/api/sonarr` | GET | Sonarr calendar (404 if not configured) |
 | `/api/sonarr/image/{series_id}/{kind}` | GET | `poster` or `fanart` for a show in the calendar |
+| `/api/radarr` | GET | Radarr releases (404 if not configured) |
+| `/api/radarr/image/{movie_id}/{kind}` | GET | `poster` or `fanart` for a movie in the releases |
+| `/api/{service}/search?term=` | GET | Search for a title. `service` is `sonarr` or `radarr` |
+| `/api/{service}/options` | GET | Quality profiles and root folders |
+| `/api/{service}/poster/{id}` | GET | Poster for a recent search result |
+| `/api/{service}/add` | POST | Add a title: `id`, `profile`, `folder`, `search`, and `monitor` for Sonarr |
 | `/api/sabnzbd` | GET | SABnzbd queue (404 if not configured) |
 | `/api/qbittorrent` | GET | qBittorrent stats (404 if not configured) |
 | `/api/minecraft` | GET | Minecraft server status (404 if not configured) |
@@ -542,7 +581,7 @@ Open `http://localhost:8090`. Temperature sensors and Unraid mounts will not be 
 - **Plex on macvlan/br0** — the Unraid host cannot reach containers using macvlan networking by their container IP. Switch Plex to host networking and use `localhost`, or use a bridge network.
 - **Minecraft player names** — some servers hide the player sample list even when players are online. In that case the count is shown but names are not.
 - **Let's Encrypt rate limits** — the `/data/certs` volume must be mounted persistently. If certs are lost and re-requested too frequently, Let's Encrypt will temporarily block issuance. The stored certbot configuration is also what drives automatic renewal, so without the volume mount, renewals will not work.
-- This is a read-only monitoring tool. It cannot start, stop, or modify anything on the host.
+- Host access is read-only. The dashboard cannot start, stop, or modify anything on the host. Some integrations have controls that act through their own API, such as adding titles in Sonarr and Radarr.
 
 ## License
 

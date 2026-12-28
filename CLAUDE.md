@@ -79,6 +79,7 @@ brainless-dash/
 ├── app/
 │   ├── main.py              FastAPI routes and static file mount
 │   ├── stats.py             host metrics and most integrations
+│   ├── arr.py               Radarr releases, search and add for Sonarr and Radarr
 │   ├── settings.py          settings registry, storage and the Poller
 │   └── static/              frontend (index.html, style.css, app.js, favicon.svg)
 ├── assets/                  logo SVGs (icon.svg, logo.svg)

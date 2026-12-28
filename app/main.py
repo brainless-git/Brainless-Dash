@@ -250,5 +250,18 @@ def weather_detail_stats(lat: float, lon: float):
     return stats.get_weather_detail(lat, lon)
 
 
+class RevalidatedStaticFiles(StaticFiles):
+    """Static files that browsers check with the server before reusing.
+
+    Without this header browsers guess how long to keep a file, so an updated
+    container could keep showing the old page. Unchanged files still cost only a 304.
+    """
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 # Serve static frontend from root
-app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+app.mount("/", RevalidatedStaticFiles(directory=str(STATIC_DIR), html=True), name="static")

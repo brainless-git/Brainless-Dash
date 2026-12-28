@@ -35,6 +35,7 @@ A lightweight, mobile-first web dashboard for monitoring an Unraid server. Runs 
 - [Radarr](#radarr): upcoming movie releases, plus search and add for movies
 - [SABnzbd](#sabnzbd) — active downloads, speed, and queue
 - [qBittorrent](#qbittorrent) — download/upload speeds and torrent counts
+- [3D printer](#3d-printer): Klipper print progress, time left, layers and temperatures
 - [Minecraft](#minecraft) — server status, favicon, MOTD, latency, version, online players, and Forge mod list
 - [HTTPS / Let's Encrypt](#https--lets-encrypt) — automatic TLS with DNS challenge (Cloudflare, DigitalOcean, DuckDNS) or manual cert files
 
@@ -124,6 +125,12 @@ Open **Settings** (the sliders icon) to switch modules on or off and to set each
 |----------|---------|-------------|
 | `SABNZBD_URL` | `http://localhost:8080` | URL of the SABnzbd instance. |
 | `SABNZBD_API_KEY` | (unset) | SABnzbd API key. Set this to enable the downloads card. |
+
+### 3D printer
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `PRINTER_URL` | (unset) | Address of a printer running Klipper and Moonraker. Set this to enable the 3D printer card. |
 
 ### qBittorrent
 
@@ -311,6 +318,20 @@ The SABnzbd card shows download speed, remaining queue size, and a progress bar 
 SABNZBD_URL=http://localhost:8080   # adjust port for your install
 SABNZBD_API_KEY=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 ```
+
+---
+
+### 3D printer
+
+The 3D printer card shows the current print, its thumbnail, progress, time left, layer, and nozzle and bed temperatures. When nothing is loaded it shows the last print. It works with any printer running Klipper and Moonraker, and only reads from it.
+
+```
+PRINTER_URL=http://<printer-ip>   # the address you open Fluidd or Mainsail on
+```
+
+If that address does not work, use Moonraker directly at `http://<printer-ip>:7125`. If Moonraker refuses access, add the Unraid server's IP address to `trusted_clients` in `moonraker.conf`.
+
+Layers are worked out from the nozzle height, so the number can jump briefly during a Z hop. The thumbnail and layers need a slicer that saves them in the G-code file.
 
 ---
 
@@ -553,6 +574,8 @@ Edit `docker-compose.yml` to set your credentials before running.
 | `/api/{service}/poster/{id}` | GET | Poster for a recent search result |
 | `/api/{service}/add` | POST | Add a title: `id`, `profile`, `folder`, `search`, and `monitor` for Sonarr |
 | `/api/sabnzbd` | GET | SABnzbd queue (404 if not configured) |
+| `/api/printer` | GET | 3D printer status (404 if not configured) |
+| `/api/printer/image` | GET | Thumbnail of the current print |
 | `/api/qbittorrent` | GET | qBittorrent stats (404 if not configured) |
 | `/api/minecraft` | GET | Minecraft server status (404 if not configured) |
 

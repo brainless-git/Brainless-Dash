@@ -6,7 +6,7 @@ from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import arr, cabinet, settings, spotify, stats, unifi
+from . import arr, cabinet, printer, settings, spotify, stats, unifi
 
 app = FastAPI(title="Brainless-Dash", version="1.0.0")
 
@@ -119,6 +119,19 @@ def _image_response(image):
     body, content_type = image
     return Response(body, media_type=content_type, headers={
         "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/api/printer")
+def printer_stats():
+    result = printer.get_printer()
+    if result is None:
+        return JSONResponse({"error": "PRINTER_URL not configured"}, status_code=404)
+    return result
+
+
+@app.get("/api/printer/image")
+def printer_image():
+    return _image_response(printer.get_printer_image())
 
 
 @app.get("/api/plex")

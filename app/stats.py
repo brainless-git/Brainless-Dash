@@ -1254,6 +1254,7 @@ def _compact_sonarr(sonarr):
 
 def collect_all(base_url: str = ""):
     from . import cabinet as _cabinet
+    from . import printer as _printer
     from . import spotify as _spotify
     from . import unifi as _unifi
     result = {
@@ -1294,6 +1295,9 @@ def collect_all(base_url: str = ""):
     cab = _cabinet.get_cabinet()
     if cab is not None:
         result["cabinet"] = cab
+    pr = _printer.get_printer()
+    if pr is not None:
+        result["printer"] = pr
     sp = _spotify.get_playback()
     if sp is not None:
         if not sp.get("authorized"):
@@ -1306,13 +1310,14 @@ def collect_all(base_url: str = ""):
 def module_status(module: str) -> dict:
     """Connection state for the settings page: {"state": str, "text": str}."""
     from . import cabinet as _cabinet
+    from . import printer as _printer
     from . import spotify as _spotify
     from . import unifi as _unifi
     if not settings.enabled(module):
         return {"state": "off", "text": "Off"}
     if not settings.active(module):
         return {"state": "setup", "text": "Not set up"}
-    pollers = {**_pollers, "radarr": arr.poller, "cabinet": _cabinet.poller, "unifi": _unifi.poller, "spotify": _spotify.poller}
+    pollers = {**_pollers, "radarr": arr.poller, "cabinet": _cabinet.poller, "printer": _printer.poller, "unifi": _unifi.poller, "spotify": _spotify.poller}
     if module not in pollers:
         return {"state": "ok", "text": "On"}
     if pollers[module].pending:
@@ -1320,7 +1325,7 @@ def module_status(module: str) -> dict:
     result = {
         "plex": get_plex_sessions, "sonarr": get_sonarr_calendar, "radarr": arr.get_radarr, "sabnzbd": get_sabnzbd,
         "qbittorrent": get_qbittorrent, "minecraft": get_minecraft, "unifi": _unifi.get_unifi,
-        "cabinet": _cabinet.get_cabinet, "spotify": _spotify.peek_playback,
+        "cabinet": _cabinet.get_cabinet, "printer": _printer.get_printer, "spotify": _spotify.peek_playback,
     }[module]()
     if result is None:
         return {"state": "checking", "text": "Checking"}

@@ -310,6 +310,17 @@ em { font-style: normal; }
 .fan span { align-self: start; font-size: 13px; color: var(--ink-2); }
 @keyframes spin { to { transform: rotate(1turn); } }
 
+/* 3D printer */
+.print-job { display: flex; align-items: center; gap: 14px; }
+.poster.print-thumb { width: 76px; aspect-ratio: 1; }
+.print-thumb img { object-fit: contain; }
+.print-text { display: grid; gap: 3px; min-width: 0; }
+.print-text b { font-size: 17px; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.print-text span, .print-text small { color: var(--ink-2); font-size: 14px; }
+.print-progress { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+.print-progress .bar { flex: 1; }
+.print-message { margin: 10px 0 0; overflow-wrap: anywhere; }
+
 /* Sonarr: the next show over its backdrop, then a shelf of posters */
 .agenda { display: grid; gap: 18px; }
 .poster { position: relative; aspect-ratio: 2 / 3; border-radius: 12px; background: var(--tile-3); overflow: hidden; flex: none; }

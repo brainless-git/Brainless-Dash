@@ -1252,6 +1252,28 @@ def _compact_sonarr(sonarr):
     return {**sonarr, "episodes": eps}
 
 
+# Apps with a web page of their own: module -> (address setting, path to open).
+_APP_PAGES = {
+    "plex": ("PLEX_URL", "/web"), "sonarr": ("SONARR_URL", ""), "radarr": ("RADARR_URL", ""),
+    "sabnzbd": ("SABNZBD_URL", ""), "qbittorrent": ("QB_URL", ""), "printer": ("PRINTER_URL", ""),
+}
+
+
+def _app_links() -> dict:
+    """Addresses for the Open buttons. Leaves out any username and password in the URL."""
+    links = {}
+    for module, (key, page) in _APP_PAGES.items():
+        parts = urllib.parse.urlsplit(settings.get(key))
+        if not settings.active(module) or parts.scheme not in ("http", "https") or not parts.netloc:
+            continue
+        host = parts.netloc.rpartition("@")[2]
+        if module == "printer":
+            host = host.removesuffix(":7125")   # Moonraker's own port has no web page
+        path = parts.path.rstrip("/")
+        links[module] = f"{parts.scheme}://{host}{path if path.endswith(page) else path + page}"
+    return links
+
+
 def collect_all(base_url: str = ""):
     from . import cabinet as _cabinet
     from . import printer as _printer
@@ -1268,6 +1290,7 @@ def collect_all(base_url: str = ""):
         "storage":   get_storage(),
         "network":   get_network(),
         "modules":   settings.enabled_map(),
+        "links":     _app_links(),
     }
     plex = get_plex_sessions()
     if plex is not None:

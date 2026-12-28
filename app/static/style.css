@@ -346,8 +346,11 @@ em { font-style: normal; }
 .sonarr-badge { font-size: 12.5px; font-weight: 600; padding: 4px 10px; border-radius: 20px; background: var(--tile-3); color: var(--ink-2); white-space: nowrap; }
 .sonarr-badge.downloaded { background: var(--ok); color: var(--on-hot); }
 
-.card-add { display: inline-flex; align-items: center; min-height: 36px; margin: -8px -4px -8px 0; padding: 0 15px; border-radius: 30px; background: var(--tile-3); font-size: 14px; font-weight: 600; text-decoration: none; }
-.card-add:hover { background: var(--accent); color: var(--on-hot); }
+.card-add, .open-app { display: inline-flex; align-items: center; min-height: 36px; margin: -8px -4px -8px 0; padding: 0 15px; border-radius: 30px; background: var(--tile-3); font-size: 14px; font-weight: 600; text-decoration: none; }
+.card-add:hover, .open-app:hover { background: var(--accent); color: var(--on-hot); }
+.open-app { gap: 6px; padding: 0 12px; flex: none; }
+.open-app .ico { width: 15px; height: 15px; }
+.detail-bar .open-app { margin: 0 0 0 auto; }
 
 /* qBittorrent split */
 .split { display: flex; gap: 2px; height: 22px; border-radius: 8px; overflow: hidden; }

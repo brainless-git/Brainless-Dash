@@ -904,6 +904,29 @@
     return show;
   }
 
+  let _links = {}; // module -> address of the app's own web page
+
+  // localhost means the server, not the device the dashboard is open on.
+  function appUrl(mod) {
+    try {
+      const url = new URL(_links[mod]);
+      if (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) url.hostname = location.hostname;
+      return url.href;
+    } catch (_) { return null; }
+  }
+
+  function setOpenButton(el, mod) {
+    const url = appUrl(mod);
+    el.style.display = url ? '' : 'none';
+    if (url) el.href = url; else el.removeAttribute('href');
+  }
+
+  function renderOpenButtons() {
+    document.querySelectorAll('.card .open-app').forEach(a => setOpenButton(a, a.closest('.card').dataset.module));
+    setOpenButton($('detail-open'), currentModule);
+    if (currentModule) $('detail-open').setAttribute('aria-label', 'Open ' + MODULES[currentModule].title + ' in a new tab');
+  }
+
   // Things worth a look right now, each linking to its detail view.
   function findIssues(d) {
     const out = [];
@@ -1198,6 +1221,8 @@
     $('uptime').textContent = 'Up ' + fmtUptime(d.uptime);
 
     _enabled = d.modules || {};
+    _links = d.links || {};
+    renderOpenButtons();
     const issues = findIssues(d);
     setHTML($('issues'), issues.length
       ? issues.map(i => '<a class="issue' + (i.crit ? ' crit' : '') + '" href="#/' + i.mod + '">' + icon('alert') + esc(i.text) + '</a>').join('')
@@ -1341,6 +1366,7 @@
     $('overview').style.display = 'none';
     $('detail').style.display = '';
     $('detail-title').textContent = MODULES[currentModule].title;
+    renderOpenButtons();
     $('detail-meta').textContent = '';
     _detailData = null;
     _charts.clear();

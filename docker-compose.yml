@@ -61,6 +61,8 @@ services:
       - WEATHER_UNITS=metric
       # Cabinet temperature sensor — set URL to enable (e.g. http://10.99.99.37/api)
       - CABINET_TEMP_URL=
+      # 3D printer running Klipper and Moonraker (e.g. http://10.0.0.30)
+      - PRINTER_URL=
       # Manual cert paths (skip if using ACME_DOMAIN below)
       - HTTPS_CERT=
       - HTTPS_KEY=

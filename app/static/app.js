@@ -917,6 +917,9 @@
     [['plex', 'Plex'], ['sonarr', 'Sonarr'], ['radarr', 'Radarr'], ['sabnzbd', 'SABnzbd'], ['qbittorrent', 'qBittorrent'], ['unifi', 'UniFi'], ['cabinet', 'Cabinet sensor']]
       .forEach(([key, label]) => { if (d[key] && !d[key].available) add(key, label + ' unavailable'); });
     if (d.minecraft && !d.minecraft.online) add('minecraft', 'Minecraft offline');
+    // A printer that is switched off is normal, so only a stopped print counts.
+    if (d.printer && d.printer.state === 'error') add('printer', '3D printer error', true);
+    if (d.printer && d.printer.state === 'paused') add('printer', 'Print paused');
     const uf = d.unifi;
     if (uf && uf.available) {
       if (uf.wan_status != null && uf.wan_status !== 'ok') add('unifi', 'WAN down', true);
@@ -1084,6 +1087,68 @@
     $('cabinet-humidity').textContent = cab.available ? cab.humidity.toFixed(0) + '%' : '--';
   }
 
+  const PRINTER_STATES = { standby: 'Ready', printing: 'Printing', paused: 'Paused', complete: 'Finished', cancelled: 'Cancelled', error: 'Error', starting: 'Starting' };
+  const printerState = (p) => p.available ? PRINTER_STATES[p.state] || p.state : 'Offline';
+  const printName = (file) => esc(file.split('/').pop().replace(/\.gcode$/i, ''));
+  const heaterTarget = (name, h) => name + (h.target ? ', target ' + h.target + '°' : '');
+
+  function printerThumb(p) {
+    return p.image ? '<div class="poster print-thumb"><img src="/api/printer/image?v=' + encodeURIComponent(p.image) + '" alt="" decoding="async"></div>' : '';
+  }
+
+  // The print on the bed, or the last one when nothing is loaded.
+  function printerJob(p) {
+    if (!p.available) return empty(esc(p.error || 'Printer unavailable'));
+    const message = p.message && p.state !== 'printing' ? '<div class="row-sub print-message">' + esc(p.message) + '</div>' : '';
+    if (!p.filename) {
+      const last = p.last;
+      if (message) return message;
+      if (!last) return empty('Nothing printing');
+      const when = last.ended ? new Date(last.ended * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '';
+      return '<div class="print-text"><small>Last print</small><b>' + printName(last.filename) + '</b><span>' +
+        [esc(last.status.replace(/_/g, ' ')), when, fmtUptime(last.duration)].filter(Boolean).join(', ') + '</span></div>';
+    }
+    const busy = p.state === 'printing' || p.state === 'paused';
+    const facts = [];
+    if (busy && p.remaining != null) facts.push(fmtUptime(p.remaining) + ' left');
+    if (!busy) facts.push('took ' + fmtUptime(p.elapsed));
+    if (p.layers) facts.push('layer ' + p.layer + ' of ' + p.layers);
+    return '<div class="print-job">' + printerThumb(p) +
+      '<div class="print-text"><b>' + printName(p.filename) + '</b><span>' + facts.join(', ') + '</span></div></div>' +
+      '<div class="print-progress"><div class="bar"><div class="bar-fill" style="width:' + p.progress_pct + '%"></div></div>' +
+      '<b>' + Math.floor(p.progress_pct) + '%</b></div>' + message;
+  }
+
+  function renderPrinter(p) {
+    $('printer-meta').textContent = printerState(p);
+    setHTML($('printer-job'), printerJob(p));
+    $('printer-temps').style.display = p.available ? '' : 'none';
+    if (!p.available) return;
+    $('printer-nozzle').textContent = p.nozzle.temp.toFixed(0) + '°';
+    $('printer-bed').textContent = p.bed.temp.toFixed(0) + '°';
+    $('printer-nozzle-target').textContent = heaterTarget('Nozzle', p.nozzle);
+    $('printer-bed-target').textContent = heaterTarget('Bed', p.bed);
+  }
+
+  function renderPrinterDetail(p) {
+    $('detail-meta').textContent = printerState(p);
+    let html = '<div class="detail-section">' + printerJob(p) + '</div>';
+    if (p.available) {
+      const temp = (h) => h.temp.toFixed(1) + '°C' + (h.target ? ' / ' + h.target + '°C' : '');
+      html += '<div class="detail-section"><div class="detail-stats">' +
+        statItem('Nozzle', temp(p.nozzle)) +
+        statItem('Bed', temp(p.bed)) +
+        (p.filename ? statItem('Print time', fmtUptime(p.elapsed)) : '') +
+        (p.remaining != null ? statItem('Time left', fmtUptime(p.remaining)) : '') +
+        (p.layers ? statItem('Layer', p.layer + ' / ' + p.layers) : '') +
+        (p.speed_pct != null ? statItem('Speed', p.speed_pct + '%') : '') +
+        (p.fan_pct != null ? statItem('Part fan', p.fan_pct + '%') : '') +
+        (p.filename ? statItem('Filament used', (p.filament_mm / 1000).toFixed(2) + ' m' + (p.filament_type ? ' ' + esc(p.filament_type) : '')) : '') +
+        '</div></div>';
+    }
+    setDetail(html);
+  }
+
   function renderMinecraft(mc) {
     if (!mc.online) {
       $('mc-count').textContent = 'offline';
@@ -1158,6 +1223,7 @@
     if (showCard('plex', d.plex))               renderPlex(d.plex);
     if (showCard('unifi', d.unifi))             renderUnifi(d.unifi);
     if (showCard('cabinet', d.cabinet))         renderCabinet(d.cabinet);
+    if (showCard('printer', d.printer))         renderPrinter(d.printer);
     if (showCard('minecraft', d.minecraft))     renderMinecraft(d.minecraft);
     if (showCard('sabnzbd', d.sabnzbd))         renderSabnzbd(d.sabnzbd);
     if (showCard('qbittorrent', d.qbittorrent)) renderQb(d.qbittorrent);
@@ -1209,6 +1275,7 @@
     plex:        { title: 'Plex',          endpoint: '/api/plex',           render: renderPlexDetail },
     unifi:       { title: 'UniFi',         endpoint: '/api/unifi',          render: renderUnifiDetail },
     cabinet:     { title: 'Cabinet',       endpoint: '/api/cabinet',        render: renderCabinetDetail },
+    printer:     { title: '3D printer',    endpoint: '/api/printer',        render: renderPrinterDetail },
     temps:       { title: 'Temperatures',  endpoint: '/api/temps',          render: renderTempsDetail },
     network:     { title: 'Network',       endpoint: '/api/network',        render: renderNetworkDetail },
     storage:     { title: 'Storage',       endpoint: '/api/storage',        render: renderStorageDetail },

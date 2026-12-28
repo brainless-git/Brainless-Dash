@@ -39,6 +39,10 @@ MODULES: dict = {
         _f("CABINET_TEMP_URL", "Sensor IP or address", "url", path="/api", hint="10.0.0.20",
            help="An IP on its own becomes http://IP/api. The sensor must return JSON with temperature_c and humidity."),
     ]},
+    "printer": {"title": "3D printer", "needs": ["PRINTER_URL"], "fields": [
+        _f("PRINTER_URL", "Printer address", "url", hint="10.0.0.30",
+           help="The address you open Fluidd or Mainsail on. Add :7125 to reach Moonraker directly."),
+    ]},
     "plex": {"title": "Plex", "needs": ["PLEX_TOKEN"], "fields": [
         _f("PLEX_URL", "Address", "url", "http://localhost:32400"),
         _f("PLEX_TOKEN", "Token", "secret", bound=True),

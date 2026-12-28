@@ -31,7 +31,7 @@ A lightweight, mobile-first web dashboard for monitoring an Unraid server. Runs 
 
 **Optional integrations**
 - [Plex](#plex) — active streams, user, player, and progress
-- [Sonarr](#sonarr) — upcoming episodes for the next 5 days
+- [Sonarr](#sonarr) — upcoming episodes with show posters
 - [SABnzbd](#sabnzbd) — active downloads, speed, and queue
 - [qBittorrent](#qbittorrent) — download/upload speeds and torrent counts
 - [Minecraft](#minecraft) — server status, favicon, MOTD, latency, version, online players, and Forge mod list
@@ -244,7 +244,7 @@ PLEX_TOKEN=xxxxxxxxxxxxxxxxxxxx
 
 ### Sonarr
 
-The Sonarr card shows episodes airing in the next 5 days with their season/episode number and a downloaded badge.
+The Sonarr card shows posters for episodes airing in the next 5 days, or the next 6 episodes if those days are quiet, with a tick on anything downloaded. Artwork is fetched from Sonarr by the server, so the API key never reaches the browser.
 
 **Getting your Sonarr API key**
 
@@ -512,6 +512,7 @@ Edit `docker-compose.yml` to set your credentials before running.
 | `/api/network` | GET | Network counters and current rates |
 | `/api/plex` | GET | Plex sessions (404 if not configured) |
 | `/api/sonarr` | GET | Sonarr calendar (404 if not configured) |
+| `/api/sonarr/image/{series_id}/{kind}` | GET | `poster` or `fanart` for a show in the calendar |
 | `/api/sabnzbd` | GET | SABnzbd queue (404 if not configured) |
 | `/api/qbittorrent` | GET | qBittorrent stats (404 if not configured) |
 | `/api/minecraft` | GET | Minecraft server status (404 if not configured) |

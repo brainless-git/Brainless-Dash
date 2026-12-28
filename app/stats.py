@@ -425,6 +425,7 @@ def _fetch_sonarr():
         show   = series.get("title") or item.get("seriesTitle", "")
         episodes.append({
             "show":       show,
+            "series_id":  item.get("seriesId"),
             "network":    series.get("network", ""),
             "season":     item.get("seasonNumber"),
             "episode":    item.get("episodeNumber"),
@@ -453,6 +454,7 @@ def _sonarr_reset():
     global _sonarr_result
     with _sonarr_lock:
         _sonarr_result = None
+        _sonarr_images.clear()
 
 
 def get_sonarr_calendar():
@@ -460,6 +462,48 @@ def get_sonarr_calendar():
         return None
     with _sonarr_lock:
         return _sonarr_result
+
+
+# Artwork goes through the app so the API key never reaches the browser.
+_SONARR_ART       = {"poster": "poster-500.jpg", "fanart": "fanart-360.jpg"}
+_SONARR_ART_TYPES = ("image/jpeg", "image/png", "image/gif", "image/webp")
+_SONARR_ART_LIMIT = 5 * 1024 * 1024
+_SONARR_ART_TTL   = 86400
+_SONARR_ART_COUNT = 80
+_sonarr_images    = {}   # (series_id, kind) -> (fetched_at, bytes, content_type)
+
+
+def get_sonarr_image(series_id: int, kind: str):
+    """(bytes, content_type) for a show in the current calendar, else None."""
+    calendar = get_sonarr_calendar()
+    if kind not in _SONARR_ART or not calendar:
+        return None
+    if not any(e["series_id"] == series_id for e in calendar["episodes"]):
+        return None
+    key = (series_id, kind)
+    with _sonarr_lock:
+        hit = _sonarr_images.get(key)
+    if hit and time.time() - hit[0] < _SONARR_ART_TTL:
+        return hit[1], hit[2]
+    base = _SONARR_URL
+    req = urllib.request.Request(
+        f"{base}/api/v3/mediacover/{series_id}/{_SONARR_ART[kind]}",
+        headers={"X-Api-Key": _SONARR_API_KEY})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            ctype = resp.headers.get_content_type()
+            body  = resp.read(_SONARR_ART_LIMIT + 1)
+    except Exception as exc:
+        log.debug("Sonarr %s for series %s failed: %s", kind, series_id, exc)
+        return None
+    if ctype not in _SONARR_ART_TYPES or not body or len(body) > _SONARR_ART_LIMIT:
+        return None
+    with _sonarr_lock:
+        if base == _SONARR_URL:   # address changed mid-request: do not keep the old server's art
+            while len(_sonarr_images) >= _SONARR_ART_COUNT:
+                _sonarr_images.pop(next(iter(_sonarr_images)))
+            _sonarr_images[key] = (time.time(), body, ctype)
+    return body, ctype
 
 
 _pollers["sonarr"] = settings.Poller("sonarr", _sonarr_poll, _sonarr_reset, 300)
@@ -1233,9 +1277,11 @@ def _compact_minecraft(mc):
 def _compact_sonarr(sonarr):
     if not sonarr or not sonarr.get("available"):
         return sonarr
-    # Dashboard shows the next 5 days; detail page renders the full 14-day window.
+    # Dashboard shows the next 5 days, or the next 6 episodes when those days are quiet.
+    # The detail page renders the full 14-day window.
     cutoff = (date.today() + timedelta(days=5)).isoformat()
-    eps = [e for e in sonarr.get("episodes", []) if e.get("air_date", "") < cutoff]
+    eps = [{k: v for k, v in e.items() if k != "overview"}
+           for i, e in enumerate(sonarr.get("episodes", [])) if i < 6 or e["air_date"] < cutoff]
     return {**sonarr, "episodes": eps}
 
 

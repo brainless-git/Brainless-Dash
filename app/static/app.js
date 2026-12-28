@@ -983,27 +983,70 @@
     });
   }
 
-  function epBadge(ep) {
-    return ep.downloaded
-      ? '<span class="sonarr-badge downloaded">Downloaded</span>'
-      : '<span class="sonarr-badge upcoming">Upcoming</span>';
+  const epCode = (season, episode) => 'S' + String(season).padStart(2, '0') + 'E' + String(episode).padStart(2, '0');
+
+  // Several episodes of a show on one day share a poster.
+  function groupEpisodes(episodes) {
+    const groups = new Map();
+    episodes.forEach(ep => {
+      const key = ep.air_date + '|' + (ep.series_id != null ? ep.series_id : ep.show);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(ep);
+    });
+    return [...groups.values()].map(eps => ({
+      first: eps[0],
+      code: epCode(eps[0].season, eps[0].episode) + (eps.length > 1 ? ' +' + (eps.length - 1) : ''),
+      got: eps.every(e => e.downloaded),
+    }));
   }
 
-  const epCode = (season, episode) => 'S' + String(season).padStart(2, '0') + 'E' + String(episode).padStart(2, '0');
+  // "Wed 6 Jan", but keep Today and Tomorrow.
+  function shortDay(ep) {
+    if (/^To/.test(ep.day_label)) return ep.day_label;
+    const d = new Date(ep.air_date + 'T00:00:00');
+    return isNaN(d) ? ep.day_label : ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] + ' ' + d.getDate() + ' ' +
+      ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()];
+  }
+
+  const artUrl = (ep, kind) => '/api/sonarr/image/' + encodeURIComponent(ep.series_id) + '/' + kind;
+
+  // The show's initial sits behind the poster and stays if there is no artwork.
+  function poster(ep, got) {
+    return '<div class="poster"><span aria-hidden="true">' + esc((ep.show || '?').charAt(0)) + '</span>' +
+      (ep.series_id != null ? '<img src="' + artUrl(ep, 'poster') + '" alt="" decoding="async">' : '') +
+      (got ? '<em title="Downloaded" role="img" aria-label="Downloaded">' + icon('check') + '</em>' : '') + '</div>';
+  }
+
+  // Wide banner for the next show to air, over its own backdrop.
+  function nextUp(g) {
+    const ep = g.first;
+    return '<div class="next-up">' +
+      (ep.series_id != null ? '<img class="next-bg" src="' + artUrl(ep, 'fanart') + '" alt="" decoding="async">' : '') +
+      poster(ep, g.got) +
+      '<div class="next-text"><span class="next-day">' + esc(shortDay(ep)) + '</span><b>' + esc(ep.show) + '</b>' +
+        '<span>' + g.code + (ep.title && ep.title !== 'TBA' ? ', ' + esc(ep.title) : '') + '</span>' +
+        (ep.network ? '<small>' + esc(ep.network) + (ep.runtime ? ', ' + ep.runtime + ' min' : '') + '</small>' : '') +
+      '</div></div>';
+  }
+
+  // Error events do not bubble, so listen on the way down.
+  document.addEventListener('error', e => {
+    if (e.target.matches && e.target.matches('.poster img, .next-bg')) e.target.remove();
+  }, true);
 
   function renderSonarr(sonarr) {
     const list = $('sonarr-list');
     $('sonarr-count').textContent = '';
     if (!sonarr.available) { setHTML(list, empty('Sonarr unavailable' + (sonarr.error ? ': ' + esc(sonarr.error) : ''))); return; }
-    if (!sonarr.episodes.length) { setHTML(list, empty('No episodes in the next 5 days')); return; }
+    if (!sonarr.episodes.length) { setHTML(list, empty('No episodes in the next 14 days')); return; }
     $('sonarr-count').textContent = plural(sonarr.episodes.length, 'episode');
-    const days = new Map();
-    sonarr.episodes.forEach(ep => { if (!days.has(ep.air_date)) days.set(ep.air_date, []); days.get(ep.air_date).push(ep); });
-    setHTML(list, [...days.values()].map(eps =>
-      '<div class="day"><h3>' + esc(eps[0].day_label) + '</h3><div>' + eps.map(ep =>
-        '<div class="ep' + (ep.downloaded ? ' got' : '') + '"><b>' + esc(ep.show) + '</b>' +
-        '<span>' + epCode(ep.season, ep.episode) + ', ' + esc(ep.title) + '</span>' + epBadge(ep) + '</div>').join('') +
-      '</div></div>').join(''));
+    const groups = groupEpisodes(sonarr.episodes);
+    // Lead with the first one still to come, unless everything has arrived.
+    const lead = groups.find(g => !g.got) || groups[0];
+    const rest = groups.filter(g => g !== lead);
+    setHTML(list, nextUp(lead) + (rest.length ? '<div class="shelf">' + rest.map(g =>
+      '<div class="shelf-item">' + poster(g.first, g.got) + '<b title="' + esc(g.first.show) + '">' + esc(g.first.show) + '</b>' +
+      '<span>' + g.code + '</span><small>' + esc(shortDay(g.first)) + '</small></div>').join('') + '</div>' : ''));
   }
 
   function renderPlex(plex) {
@@ -1740,15 +1783,17 @@
         if (!dayMap[ep.air_date]) { dayMap[ep.air_date] = []; days.push(ep.air_date); }
         dayMap[ep.air_date].push(ep);
       });
+      const groups = groupEpisodes(eps);
+      body += nextUp(groups.find(g => !g.got) || groups[0]);
       body += days.map(d => {
         const items = dayMap[d].map(ep => {
-          const epNum = 'S' + String(ep.season).padStart(2, '0') + 'E' + String(ep.episode).padStart(2, '0');
+          const epNum = epCode(ep.season, ep.episode);
           const badge = ep.downloaded
             ? '<span class="sonarr-badge downloaded">Downloaded</span>'
             : '<span class="sonarr-badge upcoming">Upcoming</span>';
           const overview = ep.overview
             ? '<div class="sonarr-detail-overview">' + esc(ep.overview) + '</div>' : '';
-          return '<div class="sonarr-detail-ep">' +
+          return '<div class="sonarr-detail-ep">' + poster(ep, false) + '<div>' +
             '<div class="sonarr-episode">' +
               '<div class="sonarr-left">' +
                 '<span class="sonarr-show">' + esc(ep.show) + (ep.network ? ' · ' + esc(ep.network) : '') + '</span>' +
@@ -1757,7 +1802,7 @@
               '<div class="sonarr-right"><span class="sonarr-ep-num">' + epNum + '</span>' + badge + '</div>' +
             '</div>' +
             overview +
-          '</div>';
+          '</div></div>';
         }).join('');
         return '<div class="detail-section"><h3>' + esc(dayMap[d][0].day_label) + '</h3>' + items + '</div>';
       }).join('');

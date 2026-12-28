@@ -27,6 +27,7 @@ A lightweight, mobile-first web dashboard for monitoring an Unraid server. Runs 
 - Storage usage per Unraid array disk and cache pool
 - Live network throughput (download and upload bytes/second)
 - Auto-refresh (configurable interval), mobile-first responsive layout
+- Open buttons that go straight to Plex, Sonarr, Radarr, SABnzbd, qBittorrent and the 3D printer, using the addresses in settings. An address of `localhost` opens on the address you are viewing the dashboard on.
 - Dark Unraid-themed UI, runs as non-root, no privileged mode required
 
 **Optional integrations**

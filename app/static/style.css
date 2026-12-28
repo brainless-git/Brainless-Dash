@@ -310,15 +310,28 @@ em { font-style: normal; }
 .fan span { align-self: start; font-size: 13px; color: var(--ink-2); }
 @keyframes spin { to { transform: rotate(1turn); } }
 
-/* Sonarr agenda */
-.agenda { display: grid; gap: 16px; }
-.day { display: grid; grid-template-columns: 84px 1fr; gap: 12px; }
-.day h3 { font-size: 14px; font-weight: 600; color: var(--ink-2); padding-top: 1px; }
-.day > div { display: grid; gap: 12px; }
-.ep { display: grid; grid-template-columns: 1fr auto; gap: 0 10px; align-items: center; }
-.ep b, .ep > span:nth-child(2) { grid-column: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ep > span:nth-child(2) { color: var(--ink-2); font-size: 13.5px; }
-.ep .sonarr-badge { grid-column: 2; grid-row: 1 / 3; }
+/* Sonarr: the next show over its backdrop, then a shelf of posters */
+.agenda { display: grid; gap: 18px; }
+.poster { position: relative; aspect-ratio: 2 / 3; border-radius: 12px; background: var(--tile-3); overflow: hidden; flex: none; }
+.poster > span { position: absolute; inset: 0; display: grid; place-items: center; color: var(--ink-3); font-size: 34px; font-weight: 800; font-stretch: 75%; }
+.poster img { position: relative; display: block; width: 100%; height: 100%; object-fit: cover; }
+.poster em { position: absolute; right: 6px; top: 6px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--ok); color: var(--on-hot); }
+.poster em .ico { width: 16px; height: 16px; stroke-width: 3; }
+.next-up { position: relative; isolation: isolate; display: flex; align-items: flex-end; gap: 16px; padding: 14px; border-radius: 18px; background: var(--tile-2); overflow: hidden; }
+.next-bg { position: absolute; z-index: -2; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 25%; }
+.next-up::before { content: ""; position: absolute; z-index: -1; inset: 0; background: linear-gradient(90deg, rgba(11, 9, 8, 0.9), rgba(11, 9, 8, 0.45)), linear-gradient(0deg, rgba(11, 9, 8, 0.7), transparent 80%); }
+.next-up .poster { width: 104px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
+.next-text { display: grid; gap: 3px; justify-items: start; }
+.next-text b { font-size: 24px; font-weight: 800; font-stretch: 80%; line-height: 1.08; overflow-wrap: anywhere; }
+.next-text small { color: var(--ink-2); font-size: 13.5px; }
+.next-day { margin-bottom: 5px; padding: 3px 11px; border-radius: 20px; background: var(--accent); color: var(--on-hot); font-size: 13px; font-weight: 700; }
+.shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(70px, 1fr)); gap: 16px 10px; }
+.shelf-item { display: grid; align-content: start; line-height: 1.3; }
+.shelf-item .poster { margin-bottom: 7px; }
+.shelf-item > span, .shelf-item small { white-space: nowrap; }
+.shelf-item b { font-size: 13.5px; line-height: 1.2; margin-bottom: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.shelf-item > span { color: var(--ink-2); font-size: 13px; }
+.shelf-item small { color: var(--ink-3); font-size: 12.5px; }
 .sonarr-badge { font-size: 12.5px; font-weight: 600; padding: 4px 10px; border-radius: 20px; background: var(--tile-3); color: var(--ink-2); white-space: nowrap; }
 .sonarr-badge.downloaded { background: var(--ok); color: var(--on-hot); }
 
@@ -490,7 +503,11 @@ code { font-family: var(--mono); font-size: 0.9em; overflow-wrap: anywhere; back
 .plex-detail-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 .plex-tag { padding: 3px 11px; border-radius: 20px; background: var(--tile-3); font-size: 13px; font-weight: 500; }
 
-.sonarr-episode { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.sonarr-detail-ep { display: grid; grid-template-columns: 64px 1fr; gap: 14px; align-items: start; }
+.detail-body > .next-up { grid-column: 1 / -1; padding: 22px; border-radius: var(--radius); min-height: 230px; }
+.detail-body > .next-up .poster { width: clamp(104px, 26vw, 150px); }
+.detail-body > .next-up b { font-size: clamp(28px, 7vw, 44px); }
+.sonarr-episode { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
 .sonarr-left { display: grid; }
 .sonarr-show { font-weight: 600; }
 .sonarr-ep-title { color: var(--ink-2); font-size: 14px; }
@@ -594,7 +611,6 @@ code { font-family: var(--mono); font-size: 0.9em; overflow-wrap: anywhere; back
 
 @media (max-width: 359.98px) {
   .brand-name { display: none; }
-  .day { grid-template-columns: 1fr; gap: 6px; }
 }
 
 @media (max-width: 479.98px) {

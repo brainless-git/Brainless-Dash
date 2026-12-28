@@ -123,6 +123,51 @@ def _api_get(path: str):
         return 0, None
 
 
+def _num(data: dict, *keys: str):
+    """First of keys present in data as a float, or None if the controller sent none of them."""
+    for key in keys:
+        value = data.get(key)
+        if value is not None:
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def _wan_rates(health: dict, devices: list) -> tuple:
+    """WAN (download, upload) in bytes per second.
+
+    UniFi names its rate fields with a hyphen: rx_bytes-r, not rx_bytes_r.
+    Falls back to the gateway's uplink when the health entry has no rates.
+    """
+    sources = [health] + [
+        dev[key] for dev in devices if dev.get("type") in ("udm", "ugw", "uxg")
+        for key in ("uplink", "wan1") if isinstance(dev.get(key), dict)
+    ]
+    for src in sources:
+        down, up = _num(src, "rx_bytes-r"), _num(src, "tx_bytes-r")
+        if down is not None or up is not None:
+            return down or 0.0, up or 0.0
+    return 0.0, 0.0
+
+
+def _client_traffic(sta: dict) -> dict:
+    """Traffic seen from the client: what the network sends (tx) is its download.
+
+    Wired clients report under separate wired-* fields.
+    """
+    pre = "wired-" if sta.get("is_wired") else ""
+    def pick(field):
+        return _num(sta, pre + field, field) or 0.0
+    return {
+        "dl_bps":   pick("tx_bytes-r"),
+        "ul_bps":   pick("rx_bytes-r"),
+        "dl_bytes": int(pick("tx_bytes")),
+        "ul_bytes": int(pick("rx_bytes")),
+    }
+
+
 def _fetch_unifi() -> dict:
     global _csrf_token
 
@@ -181,8 +226,7 @@ def _fetch_unifi() -> dict:
             if sub.get("subsystem") == "wan":
                 wan_status   = "ok" if sub.get("status") == "ok" else "error"
                 wan_ip       = sub.get("wan_ip", "")
-                wan_down_bps = float(sub.get("rx_bytes_r") or 0)
-                wan_up_bps   = float(sub.get("tx_bytes_r") or 0)
+                wan_down_bps, wan_up_bps = _wan_rates(sub, device_list)
 
         # Compact client list for the drilldown (cap at 100)
         clients = []
@@ -192,10 +236,7 @@ def _fetch_unifi() -> dict:
                 "ip":       sta.get("ip", ""),
                 "type":     "wireless" if sta.get("is_wired") is False else "wired",
                 "rssi":     sta.get("rssi"),
-                "dl_bps":   float(sta.get("tx_bytes_r") or 0),   # AP→client = client download
-                "ul_bps":   float(sta.get("rx_bytes_r") or 0),   # client→AP = client upload
-                "dl_bytes": int(sta.get("tx_bytes") or 0),
-                "ul_bytes": int(sta.get("rx_bytes") or 0),
+                **_client_traffic(sta),
             })
 
         # Compact device list — include IP so the SNMP worker can poll it

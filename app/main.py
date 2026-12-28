@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from fastapi import Body, FastAPI, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import cabinet, settings, spotify, stats, unifi
@@ -88,6 +88,16 @@ def sonarr_stats():
     if result is None:
         return JSONResponse({"error": "SONARR_API_KEY not configured"}, status_code=404)
     return result
+
+
+@app.get("/api/sonarr/image/{series_id}/{kind}")
+def sonarr_image(series_id: int, kind: str):
+    image = stats.get_sonarr_image(series_id, kind)
+    if image is None:
+        return JSONResponse({"error": "no image"}, status_code=404)
+    body, content_type = image
+    return Response(body, media_type=content_type, headers={
+        "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/api/plex")

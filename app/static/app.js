@@ -733,10 +733,13 @@
       const order = JSON.parse(localStorage.getItem('bd-card-order') || '[]');
       if (!order.length) return;
       const content = document.querySelector('.content');
+      const before = [...content.children];
       order.forEach(id => {
         const card = document.getElementById(id);
         if (card && card.parentNode === content) content.appendChild(card);
       });
+      // Cards newer than the saved order go back beside their usual neighbour.
+      before.forEach((card, i) => { if (i && !order.includes(card.id)) before[i - 1].after(card); });
     } catch (_) {}
   }
 
@@ -911,7 +914,7 @@
       const cls = tempClass(t.current, t.high, t.critical);
       if (cls) add('temps', t.label + ' at ' + t.current.toFixed(0) + '°C', cls === 'crit');
     });
-    [['plex', 'Plex'], ['sonarr', 'Sonarr'], ['sabnzbd', 'SABnzbd'], ['qbittorrent', 'qBittorrent'], ['unifi', 'UniFi'], ['cabinet', 'Cabinet sensor']]
+    [['plex', 'Plex'], ['sonarr', 'Sonarr'], ['radarr', 'Radarr'], ['sabnzbd', 'SABnzbd'], ['qbittorrent', 'qBittorrent'], ['unifi', 'UniFi'], ['cabinet', 'Cabinet sensor']]
       .forEach(([key, label]) => { if (d[key] && !d[key].available) add(key, label + ' unavailable'); });
     if (d.minecraft && !d.minecraft.online) add('minecraft', 'Minecraft offline');
     const uf = d.unifi;
@@ -1008,7 +1011,7 @@
       ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()];
   }
 
-  const artUrl = (ep, kind) => '/api/sonarr/image/' + encodeURIComponent(ep.series_id) + '/' + kind;
+  const artUrl = (ep, kind) => '/api/' + (ep.service || 'sonarr') + '/image/' + encodeURIComponent(ep.series_id) + '/' + kind;
 
   // The show's initial sits behind the poster and stays if there is no artwork.
   function poster(ep, got) {
@@ -1151,6 +1154,7 @@
     drawNetCard();
 
     if (showCard('sonarr', d.sonarr))           renderSonarr(d.sonarr);
+    if (showCard('radarr', d.radarr))           renderRadarr(d.radarr);
     if (showCard('plex', d.plex))               renderPlex(d.plex);
     if (showCard('unifi', d.unifi))             renderUnifi(d.unifi);
     if (showCard('cabinet', d.cabinet))         renderCabinet(d.cabinet);
@@ -1201,6 +1205,7 @@
     qbittorrent: { title: 'qBittorrent',   endpoint: '/api/qbittorrent',    render: renderQbDetail },
     sabnzbd:     { title: 'SABnzbd',       endpoint: '/api/sabnzbd',        render: renderSabDetail },
     sonarr:      { title: 'Sonarr',        endpoint: '/api/sonarr',         render: renderSonarrDetail },
+    radarr:      { title: 'Radarr',        endpoint: '/api/radarr',         render: renderRadarrDetail },
     plex:        { title: 'Plex',          endpoint: '/api/plex',           render: renderPlexDetail },
     unifi:       { title: 'UniFi',         endpoint: '/api/unifi',          render: renderUnifiDetail },
     cabinet:     { title: 'Cabinet',       endpoint: '/api/cabinet',        render: renderCabinetDetail },
@@ -1293,6 +1298,7 @@
     if (!currentModule) _overviewScroll = window.scrollY;
     // Reset transient per-module UI state when changing modules.
     qbSelected = new Set();
+    _add = null;
     currentModule = mod;
     const done = mod ? showDetail() : showDashboard();
     syncNav();
@@ -1756,10 +1762,203 @@
       '<div class="detail-section"><h3>Queue</h3><div class="slot-list">' + slots + '</div></div>');
   }
 
+  // ── Finding and adding titles (Sonarr and Radarr) ────────────────────────────
+
+  const ADDERS = {
+    sonarr: { name: 'Sonarr', heading: 'Add a TV show', noun: 'show' },
+    radarr: { name: 'Radarr', heading: 'Add a movie', noun: 'movie' },
+  };
+  const MONITOR = [['all', 'All episodes'], ['future', 'Future episodes only'], ['firstSeason', 'First season'], ['pilot', 'Pilot only']];
+  let _add = null;       // search state for the open page, dropped on leaving it
+  let _focusAdd = false; // set when the page was opened from a card's Add button
+
+  const newAdder = (service) => ({ service, term: '', busy: '', error: '', results: null, options: null, open: null, choice: {}, added: new Set() });
+
+  // The last quality, folder and monitor choice, kept in this browser.
+  function savedChoice(service) {
+    try { return JSON.parse(localStorage.getItem('bd-add-' + service)) || {}; } catch (_) { return {}; }
+  }
+
+  // The search box stays put while polls refresh the list under it.
+  function setArrDetail(service, html) {
+    if (!_add || _add.service !== service) _add = newAdder(service);
+    const a = ADDERS[service];
+    const rebuilt = setDetail(
+      '<div class="detail-section adder" id="adder"><h3><label for="add-term">' + a.heading + '</label></h3>' +
+        '<form class="add-search" id="add-search" role="search"><input id="add-term" type="search" maxlength="200" autocomplete="off" placeholder="Search by title">' +
+        '<button type="submit" class="save">Search</button></form><div id="add-results" aria-live="polite"></div></div>' +
+      '<div class="arr-body" id="arr-body"></div>');
+    if (rebuilt) { $('add-term').value = _add.term; drawAdder(); }
+    if (_focusAdd) { _focusAdd = false; $('add-term').focus(); }
+    setHTML($('arr-body'), html);
+  }
+
+  function drawAdder() {
+    const s = _add;
+    if (!s || !$('add-results')) return;
+    let html = s.open === null ? addError() : ''; // otherwise shown in the open form
+    if (s.busy === 'search') html += empty('Searching…');
+    else if (s.results && !s.results.length) html += empty('Nothing found. Check the spelling or add the year.');
+    else if (s.results) html += '<div class="add-list">' + s.results.map(addResult).join('') + '</div>';
+    setHTML($('add-results'), html);
+  }
+
+  const addError = () => _add.error ? '<p class="add-error" role="alert">' + esc(_add.error) + '</p>' : '';
+
+  function addResult(r) {
+    const s = _add, tv = s.service === 'sonarr';
+    const facts = [r.year, r.network, tv && r.seasons ? plural(r.seasons, 'season') : '', r.runtime ? r.runtime + ' min' : ''].filter(Boolean);
+    const open = s.open === r.id;
+    const action = s.added.has(r.id) ? '<span class="sonarr-badge downloaded">Added</span>'
+      : r.in_library ? '<span class="sonarr-badge">In library</span>'
+      : open ? '' : '<button type="button" class="qb-action-btn primary" data-add-open="' + r.id + '" aria-label="Add ' + esc(r.title) + '">Add</button>';
+    return '<div class="sonarr-detail-ep">' +
+      '<div class="poster"><span aria-hidden="true">' + esc((r.title || '?').charAt(0)) + '</span>' +
+        (r.poster ? '<img src="/api/' + s.service + '/poster/' + r.id + '" alt="" loading="lazy" decoding="async">' : '') + '</div>' +
+      '<div><div class="sonarr-episode"><div class="sonarr-left"><span class="sonarr-show">' + esc(r.title) + '</span>' +
+        '<span class="sonarr-ep-title">' + esc(facts.join(', ')) + '</span></div>' + action + '</div>' +
+        (r.overview ? '<div class="sonarr-detail-overview add-overview">' + esc(r.overview) + '</div>' : '') +
+        (open ? addForm() : '') + '</div></div>';
+  }
+
+  function addForm() {
+    const s = _add, o = s.options, c = s.choice;
+    if (!o) return empty('Loading options…');
+    if (!o.folders.length) return empty('No root folder is set up in ' + ADDERS[s.service].name + '. Add one there first.');
+    const select = (name, label, list) => '<div class="field"><label for="add-' + name + '">' + label + '</label><select id="add-' + name + '" name="' + name + '">' +
+      list.map(([v, text]) => '<option value="' + esc(v) + '"' + (String(v) === String(c[name]) ? ' selected' : '') + '>' + esc(text) + '</option>').join('') + '</select></div>';
+    return '<form class="add-form" id="add-form">' +
+      select('profile', 'Quality', o.profiles.map(p => [p.id, p.name])) +
+      select('folder', 'Folder', o.folders.map(f => [f.path, f.path + (f.free != null ? ' (' + fmtBytes(f.free) + ' free)' : '')])) +
+      (s.service === 'sonarr' ? select('monitor', 'Monitor', MONITOR) : '') +
+      '<label class="add-check"><input type="checkbox" name="search"' + (c.search === false ? '' : ' checked') + '>Search for it straight away</label>' + addError() +
+      '<div class="set-save"><button type="submit" class="save"' + (s.busy ? ' disabled' : '') + '>' + (s.busy ? 'Adding…' : 'Add ' + ADDERS[s.service].noun) + '</button>' +
+        '<button type="button" class="link" data-add-cancel>Cancel</button></div></form>';
+  }
+
+  // Fetch JSON, turning any failure into a message worth showing.
+  async function arrFetch(url, init) {
+    let r;
+    try { r = await fetch(url, { cache: 'no-store', ...init }); }
+    catch (_) { throw new Error('Could not reach the dashboard.'); }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || 'Something went wrong (HTTP ' + r.status + ').');
+    return data;
+  }
+
+  // Runs one step at a time. If the user leaves the page, _add is replaced and
+  // the late answer only touches the old state.
+  async function addStep(busy, step) {
+    const s = _add;
+    s.busy = busy; s.error = '';
+    drawAdder();
+    try { await step(s); } catch (e) { s.error = e.message; }
+    s.busy = '';
+    if (s === _add) drawAdder();
+  }
+
+  function wireAdder() {
+    document.querySelectorAll('.card-add').forEach(a => a.addEventListener('click', (e) => {
+      if (_layoutUnlocked) e.preventDefault(); else _focusAdd = true;
+    }));
+    const body = $('detail-body');
+    body.addEventListener('input', (e) => { if (e.target.id === 'add-term' && _add) _add.term = e.target.value; });
+    body.addEventListener('change', (e) => {
+      if (!e.target.closest('#add-form')) return;
+      _add.choice[e.target.name] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    });
+    body.addEventListener('click', (e) => {
+      if (!e.target.closest('#adder') || _add.busy) return;
+      const btn = e.target.closest('[data-add-open]');
+      if (btn) {
+        _add.open = Number(btn.dataset.addOpen);
+        addStep('options', async (s) => {
+          if (!s.options) {
+            try { s.options = await arrFetch('/api/' + s.service + '/options'); }
+            catch (err) { s.open = null; throw err; }
+          }
+          // Start from the last choice, unless it no longer exists.
+          const last = { ...savedChoice(s.service), ...s.choice }, o = s.options;
+          const keep = (list, v) => list.map(String).includes(String(v)) ? v : list[0];
+          s.choice = { search: last.search !== false, monitor: keep(MONITOR.map(m => m[0]), last.monitor),
+            profile: keep(o.profiles.map(p => p.id), last.profile), folder: keep(o.folders.map(f => f.path), last.folder) };
+        });
+      } else if (e.target.closest('[data-add-cancel]')) {
+        _add.open = null;
+        _add.error = '';
+        drawAdder();
+      }
+    });
+    body.addEventListener('submit', (e) => {
+      if (e.target.id !== 'add-search' && e.target.id !== 'add-form') return;
+      e.preventDefault();
+      if (_add.busy) return;
+      if (e.target.id === 'add-search') {
+        const term = _add.term.trim();
+        if (!term) return;
+        _add.open = null;
+        addStep('search', async (s) => {
+          s.results = null;
+          s.results = (await arrFetch('/api/' + s.service + '/search?term=' + encodeURIComponent(term))).results;
+        });
+        return;
+      }
+      addStep('add', async (s) => {
+        const id = s.open, c = s.choice;
+        const payload = { id, profile: Number(c.profile), folder: c.folder, search: c.search };
+        if (s.service === 'sonarr') payload.monitor = c.monitor;
+        await arrFetch('/api/' + s.service + '/add', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+        });
+        s.added.add(id);
+        s.open = null;
+        try { localStorage.setItem('bd-add-' + s.service, JSON.stringify(c)); } catch (_) {}
+      });
+    });
+  }
+
+  // ── Radarr ───────────────────────────────────────────────────────────────────
+
+  // Same shape as an episode, so posters and the banner are shared with Sonarr.
+  const asItem = (m) => ({ service: 'radarr', series_id: m.id, show: m.title, day_label: m.day_label, air_date: m.date,
+    title: '', network: m.studio, runtime: m.runtime });
+
+  function renderRadarr(radarr) {
+    const list = $('radarr-list');
+    $('radarr-count').textContent = '';
+    if (!radarr.available) { setHTML(list, empty('Radarr unavailable' + (radarr.error ? ': ' + esc(radarr.error) : ''))); return; }
+    if (!radarr.movies.length) { setHTML(list, empty('No releases in the next 60 days')); return; }
+    const lead = radarr.movies.find(m => !m.downloaded) || radarr.movies[0];
+    const rest = radarr.movies.filter(m => m !== lead);
+    setHTML(list, nextUp({ first: asItem(lead), code: lead.release, got: lead.downloaded }) + (rest.length ? '<div class="shelf">' + rest.map(m =>
+      '<div class="shelf-item">' + poster(asItem(m), m.downloaded) + '<b title="' + esc(m.title) + '">' + esc(m.title) + '</b>' +
+      '<span>' + m.release + '</span><small>' + esc(shortDay(asItem(m))) + '</small></div>').join('') + '</div>' : ''));
+  }
+
+  function renderRadarrDetail(radarr) {
+    if (!radarr.available) {
+      $('detail-meta').textContent = 'unavailable';
+      setArrDetail('radarr', '<div class="detail-section">' + empty(esc(radarr.error || 'Radarr unavailable')) + '</div>');
+      return;
+    }
+    const movies = radarr.movies;
+    $('detail-meta').textContent = plural(movies.length, 'release') + ' · next 60 days';
+    if (!movies.length) { setArrDetail('radarr', '<div class="detail-section">' + empty('No releases in the next 60 days') + '</div>'); return; }
+    const lead = movies.find(m => !m.downloaded) || movies[0];
+    setArrDetail('radarr', nextUp({ first: asItem(lead), code: lead.release, got: lead.downloaded }) +
+      '<div class="detail-section"><h3>Upcoming releases</h3>' + movies.map(m =>
+        '<div class="sonarr-detail-ep">' + poster(asItem(m), false) + '<div><div class="sonarr-episode">' +
+          '<div class="sonarr-left"><span class="sonarr-show">' + esc(m.title) + (m.year ? ' (' + m.year + ')' : '') + '</span>' +
+            '<span class="sonarr-ep-title">' + m.release + ', ' + esc(shortDay(asItem(m))) + '</span></div>' +
+          '<span class="sonarr-badge' + (m.downloaded ? ' downloaded">Downloaded' : '">Upcoming') + '</span></div>' +
+          (m.overview ? '<div class="sonarr-detail-overview">' + esc(m.overview) + '</div>' : '') +
+        '</div></div>').join('') + '</div>');
+  }
+
   function renderSonarrDetail(sonarr) {
     if (!sonarr.available) {
       $('detail-meta').textContent = 'unavailable';
-      setDetail('<div class="detail-section"><div class="empty">' +
+      setArrDetail('sonarr', '<div class="detail-section"><div class="empty">' +
         esc(sonarr.error || 'sonarr unavailable') + '</div></div>');
       return;
     }
@@ -1807,7 +2006,7 @@
         return '<div class="detail-section"><h3>' + esc(dayMap[d][0].day_label) + '</h3>' + items + '</div>';
       }).join('');
     }
-    setDetail(body);
+    setArrDetail('sonarr', body);
   }
 
   function renderPlexDetail(plex) {
@@ -2654,6 +2853,7 @@
     _applyCardOrder();
     attachModuleClicks();
     wireSettings();
+    wireAdder();
     try { _group = localStorage.getItem('bd-group') || 'all'; } catch (_) {}
     document.querySelector('.content').dataset.group = _group;
     $('layout-lock-btn').innerHTML = icon('lock');

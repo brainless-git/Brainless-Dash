@@ -17,6 +17,7 @@ import psutil
 from datetime import date, timedelta
 from pathlib import Path
 
+from . import arr
 from . import history as _hist
 from . import settings
 
@@ -58,6 +59,7 @@ def _configure():
             _weather_cache.clear()
             _weather_detail_cache.clear()
     for module, key, url in (("plex", "PLEX_URL", _PLEX_URL), ("sonarr", "SONARR_URL", _SONARR_URL),
+                             ("radarr", "RADARR_URL", get("RADARR_URL")),
                              ("sabnzbd", "SABNZBD_URL", _SABNZBD_URL), ("qbittorrent", "QB_URL", _QB_URL)):
         if settings.active(module):
             _check_service_url(key, url)
@@ -454,7 +456,6 @@ def _sonarr_reset():
     global _sonarr_result
     with _sonarr_lock:
         _sonarr_result = None
-        _sonarr_images.clear()
 
 
 def get_sonarr_calendar():
@@ -464,46 +465,12 @@ def get_sonarr_calendar():
         return _sonarr_result
 
 
-# Artwork goes through the app so the API key never reaches the browser.
-_SONARR_ART       = {"poster": "poster-500.jpg", "fanart": "fanart-360.jpg"}
-_SONARR_ART_TYPES = ("image/jpeg", "image/png", "image/gif", "image/webp")
-_SONARR_ART_LIMIT = 5 * 1024 * 1024
-_SONARR_ART_TTL   = 86400
-_SONARR_ART_COUNT = 80
-_sonarr_images    = {}   # (series_id, kind) -> (fetched_at, bytes, content_type)
-
-
 def get_sonarr_image(series_id: int, kind: str):
     """(bytes, content_type) for a show in the current calendar, else None."""
     calendar = get_sonarr_calendar()
-    if kind not in _SONARR_ART or not calendar:
+    if not calendar or not any(e["series_id"] == series_id for e in calendar["episodes"]):
         return None
-    if not any(e["series_id"] == series_id for e in calendar["episodes"]):
-        return None
-    key = (series_id, kind)
-    with _sonarr_lock:
-        hit = _sonarr_images.get(key)
-    if hit and time.time() - hit[0] < _SONARR_ART_TTL:
-        return hit[1], hit[2]
-    base = _SONARR_URL
-    req = urllib.request.Request(
-        f"{base}/api/v3/mediacover/{series_id}/{_SONARR_ART[kind]}",
-        headers={"X-Api-Key": _SONARR_API_KEY})
-    try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            ctype = resp.headers.get_content_type()
-            body  = resp.read(_SONARR_ART_LIMIT + 1)
-    except Exception as exc:
-        log.debug("Sonarr %s for series %s failed: %s", kind, series_id, exc)
-        return None
-    if ctype not in _SONARR_ART_TYPES or not body or len(body) > _SONARR_ART_LIMIT:
-        return None
-    with _sonarr_lock:
-        if base == _SONARR_URL:   # address changed mid-request: do not keep the old server's art
-            while len(_sonarr_images) >= _SONARR_ART_COUNT:
-                _sonarr_images.pop(next(iter(_sonarr_images)))
-            _sonarr_images[key] = (time.time(), body, ctype)
-    return body, ctype
+    return arr.library_image("sonarr", series_id, kind)
 
 
 _pollers["sonarr"] = settings.Poller("sonarr", _sonarr_poll, _sonarr_reset, 300)
@@ -1307,6 +1274,11 @@ def collect_all(base_url: str = ""):
     sonarr = get_sonarr_calendar()
     if sonarr is not None:
         result["sonarr"] = _compact_sonarr(sonarr)
+    radarr = arr.get_radarr()
+    if radarr is not None:
+        # The card shows the next 9 releases. The detail page has them all.
+        result["radarr"] = {**radarr, "movies": [
+            {k: v for k, v in m.items() if k != "overview"} for m in radarr["movies"][:9]]}
     sabnzbd = get_sabnzbd()
     if sabnzbd is not None:
         result["sabnzbd"] = _compact_sabnzbd(sabnzbd)
@@ -1340,13 +1312,13 @@ def module_status(module: str) -> dict:
         return {"state": "off", "text": "Off"}
     if not settings.active(module):
         return {"state": "setup", "text": "Not set up"}
-    pollers = {**_pollers, "cabinet": _cabinet.poller, "unifi": _unifi.poller, "spotify": _spotify.poller}
+    pollers = {**_pollers, "radarr": arr.poller, "cabinet": _cabinet.poller, "unifi": _unifi.poller, "spotify": _spotify.poller}
     if module not in pollers:
         return {"state": "ok", "text": "On"}
     if pollers[module].pending:
         return {"state": "checking", "text": "Checking"}
     result = {
-        "plex": get_plex_sessions, "sonarr": get_sonarr_calendar, "sabnzbd": get_sabnzbd,
+        "plex": get_plex_sessions, "sonarr": get_sonarr_calendar, "radarr": arr.get_radarr, "sabnzbd": get_sabnzbd,
         "qbittorrent": get_qbittorrent, "minecraft": get_minecraft, "unifi": _unifi.get_unifi,
         "cabinet": _cabinet.get_cabinet, "spotify": _spotify.peek_playback,
     }[module]()

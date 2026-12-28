@@ -47,6 +47,10 @@ MODULES: dict = {
         _f("SONARR_URL", "Address", "url", "http://localhost:8989"),
         _f("SONARR_API_KEY", "API key", "secret", bound=True),
     ]},
+    "radarr": {"title": "Radarr", "needs": ["RADARR_API_KEY"], "fields": [
+        _f("RADARR_URL", "Address", "url", "http://localhost:7878"),
+        _f("RADARR_API_KEY", "API key", "secret", bound=True),
+    ]},
     "sabnzbd": {"title": "SABnzbd", "needs": ["SABNZBD_API_KEY"], "fields": [
         _f("SABNZBD_URL", "Address", "url", "http://localhost:8080"),
         _f("SABNZBD_API_KEY", "API key", "secret", bound=True),
